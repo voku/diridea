@@ -8,27 +8,13 @@ use League\Flysystem\Filesystem;
 use League\Flysystem\StorageAttributes;
 use voku\diridea\DirValueObject;
 
-class ExpireDebug implements ExpireInterface
+/**
+ * Dry-run: prints what "ExpireDefault" would do.
+ */
+class ExpireDebug extends ExpireDefault
 {
-    public function isApplicable(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): bool
-    {
-        $timingValue = $options->timingValueInSeconds();
-
-        return $timingValue !== null
-               &&
-               $filesystem->fileExists($listContent->path())
-               &&
-               ($filesystem->lastModified($listContent->path()) + $timingValue) <= time();
-    }
-
     public function process(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): void
     {
-        if ($listContent->isDir()) {
-            if (\count($filesystem->listContents($listContent->path())->toArray()) === 0) {
-                echo 'delete: ' . $listContent->path() . "\n";
-            }
-        } else {
-            echo 'delete: ' . $listContent->path() . "\n";
-        }
+        echo $this->describe($filesystem, $options, $listContent) . "\n";
     }
 }

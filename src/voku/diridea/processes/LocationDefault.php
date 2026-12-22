@@ -8,7 +8,10 @@ use League\Flysystem\Filesystem;
 use League\Flysystem\StorageAttributes;
 use voku\diridea\DirValueObject;
 
-class LocationDefault implements LocationInterface
+/**
+ * Links "web" directories into the public web path and takes care that "backend" directories are not linked there.
+ */
+class LocationDefault implements LocationInterface, DescribableInterface
 {
     private string $publicWebPath;
 
@@ -19,28 +22,69 @@ class LocationDefault implements LocationInterface
 
     public function isApplicable(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): bool
     {
-        /** @var array<string, string> $CACHE_DIR */
-        static $CACHE_DIR = [];
-
-        if (isset($CACHE_DIR[$options->path()])) {
+        if (!$listContent->isDir()) {
             return false;
         }
 
-        $CACHE_DIR[$options->path()] = 'done';
+        $link = $this->link($listContent);
 
-        return true;
+        if ($options->location() === DirValueObject::LOCATION_BACKEND) {
+            return is_link($link)
+                   &&
+                   realpath($link) === realpath($this->target($options, $listContent));
+        }
+
+        // The link of a "web" directory is missing or broken, e.g. because the root directory was moved.
+        return $listContent->path() === $options->path()
+               &&
+               (!is_link($link) || !file_exists($link));
     }
 
+    /**
+     * @throws \RuntimeException if the symlink can't be created or removed
+     */
     public function process(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): void
     {
-        $link = rtrim($this->publicWebPath, '/') . '/' . basename($options->path());
-        $target = $options->basePath() . $options->path();
+        $link = $this->link($listContent);
 
-        if (!is_link($link)) {
-            $result = @symlink($target, $link);
-            if (false === $result) {
-                throw new \RuntimeException('Could not create symlink: ' . $target . ' to ' . $link);
-            }
+        if (is_link($link) && !@unlink($link)) {
+            throw new \RuntimeException('Could not remove symlink: ' . $link);
         }
+
+        if ($options->location() === DirValueObject::LOCATION_BACKEND) {
+            return;
+        }
+
+        $target = $this->target($options, $listContent);
+        if (!@symlink($target, $link)) {
+            throw new \RuntimeException('Could not create symlink: ' . $target . ' to ' . $link);
+        }
+    }
+
+    public function describe(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): string
+    {
+        if ($options->location() === DirValueObject::LOCATION_BACKEND) {
+            return 'remove symlink: ' . $this->link($listContent);
+        }
+
+        return 'symlink: ' . $this->target($options, $listContent) . ' to ' . $this->link($listContent);
+    }
+
+    private function link(StorageAttributes $listContent): string
+    {
+        return rtrim($this->publicWebPath, '/') . '/' . basename($listContent->path());
+    }
+
+    /**
+     * Symlinks are relative to their own location, so the target must be an absolute path.
+     */
+    private function target(DirValueObject $options, StorageAttributes $listContent): string
+    {
+        $basePath = $options->basePath();
+        if (preg_match('#^(?:[/\\\\]|[a-zA-Z]:)#', $basePath) !== 1) {
+            $basePath = getcwd() . '/' . $basePath;
+        }
+
+        return rtrim($basePath, '/') . '/' . $listContent->path();
     }
 }

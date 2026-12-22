@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace voku\diridea;
 
+use League\Flysystem\DirectoryAttributes;
 use League\Flysystem\Filesystem;
 use League\Flysystem\FilesystemAdapter;
 use League\Flysystem\StorageAttributes;
@@ -12,6 +13,8 @@ use Psr\Log\LoggerInterface;
 use voku\diridea\processes\ArchiveInterface;
 use voku\diridea\processes\BackupInterface;
 use voku\diridea\processes\CacheInterface;
+use voku\diridea\processes\DescribableInterface;
+use voku\diridea\processes\DirideaInterface;
 use voku\diridea\processes\EncryptInterface;
 use voku\diridea\processes\ExpireInterface;
 use voku\diridea\processes\LocationInterface;
@@ -19,12 +22,17 @@ use voku\diridea\processes\VisibilityInterface;
 
 final class Diridea
 {
-    private const REGEX = '#(?<prefix>.*?)--(?<location>web|backend)_(?<visibility>public|private)(?<timings>(?<timing_option>_expire|_archive)(?<timing_value>\d+)(?<timing_unit>[d|h]))?(?<encrypt>_encrypt)??(?<backup>_backup)?(?<cache>_cache?)?#';
-
     /**
      * @var array<string, DirValueObject>
      */
-    private array $dirideaDirectories;
+    private array $dirideaDirectories = [];
+
+    /**
+     * @var array<string, string>
+     */
+    private array $invalidDirectories = [];
+
+    private bool $scanned = false;
 
     private Filesystem $filesystem;
 
@@ -141,7 +149,7 @@ final class Diridea
                         'private' => 0600,
                     ],
                     'dir'  => [
-                        'public'  => 0740,
+                        'public'  => 0750,
                         'private' => 0700,
                     ],
                 ]
@@ -159,178 +167,256 @@ final class Diridea
     }
 
     /**
-     * @return string[]
+     * Apply the rules.
+     *
+     * @param null|callable(Action): void $onAction <p>Is called after every applied action.</p>
      */
-    private function dirideaDirectoriesPaths(): array
+    public function run(?callable $onAction = null): bool
     {
-        $dirPaths = [];
-        foreach ($this->dirideaDirectories as $dir) {
-            $dirPaths[] = $dir->path();
-        }
+        $this->scan();
 
-        return $dirPaths;
-    }
-
-    /**
-     * @param array<StorageAttributes> $listContents
-     */
-    private function processContentHelper(array $listContents, DirValueObject $dir): bool
-    {
-        // init
-        $result = true;
-        $listContentsSubs = [];
-
-        foreach ($listContents as $listContent) {
-
-            if (
-                $listContent->isDir()
-                &&
-                in_array($listContent->path(), $this->dirideaDirectoriesPaths(), true)
-            ) {
-                continue;
-            }
-
-            $tmpResult = $this->processContent($dir, $listContent);
-            if ($tmpResult === false) {
-                $result = false;
-            }
-
-            if ($listContent->isDir()) {
-                $listContentsSubs[] = $this->filesystem->listContents($listContent->path())->toArray();
+        foreach ($this->warnings() as $warning) {
+            if ($this->logger !== null) {
+                $this->logger->warning($warning);
             }
         }
 
-        foreach ($listContentsSubs as $listContentsSub) {
-            $tmpResult = $this->processContentHelper($listContentsSub, $dir);
-            if ($tmpResult === false) {
-                $result = false;
-            }
-        }
+        foreach ($this->steps() as [$process, $listContent, $action]) {
+            $process->process($this->filesystem, $action->directory(), $listContent);
 
-        return $result;
-    }
+            $this->log($action->description());
 
-    private function processContent(DirValueObject $options, StorageAttributes $listContent): bool
-    {
-        foreach ($this->visibilityProcesses ?? [] as $visibilityProcess) {
-            if ($visibilityProcess->isApplicable(clone $this->filesystem, $options, $listContent)) {
-                $visibilityProcess->process(clone $this->filesystem, $options, $listContent);
-            }
-        }
-
-        foreach ($this->locationProcesses ?? [] as $locationProcess) {
-            if ($locationProcess->isApplicable(clone $this->filesystem, $options, $listContent)) {
-                $locationProcess->process(clone $this->filesystem, $options, $listContent);
-            }
-        }
-
-        if ($options->isEncryptDir()) {
-            foreach ($this->encryptProcesses ?? [] as $encryptProcess) {
-                if ($encryptProcess->isApplicable(clone $this->filesystem, $options, $listContent)) {
-                    $encryptProcess->process(clone $this->filesystem, $options, $listContent);
-                }
-            }
-        }
-
-        if ($options->isBackupDir()) {
-            foreach ($this->backupProcesses ?? [] as $backupProcess) {
-                if ($backupProcess->isApplicable(clone $this->filesystem, $options, $listContent)) {
-                    $backupProcess->process(clone $this->filesystem, $options, $listContent);
-                }
-            }
-        }
-
-        if ($options->isCacheDir()) {
-            foreach ($this->cacheProcesses ?? [] as $cacheProcess) {
-                if ($cacheProcess->isApplicable(clone $this->filesystem, $options, $listContent)) {
-                    $cacheProcess->process(clone $this->filesystem, $options, $listContent);
-                }
-            }
-        }
-
-        if ($options->timingOption() === DirValueObject::TIMING_OPTION_EXPIRE) {
-            foreach ($this->expireProcesses ?? [] as $expireProcess) {
-                if ($expireProcess->isApplicable(clone $this->filesystem, $options, $listContent)) {
-                    $expireProcess->process(clone $this->filesystem, $options, $listContent);
-                }
-            }
-        }
-
-        if ($options->timingOption() === DirValueObject::TIMING_OPTION_ARCHIVE) {
-            foreach ($this->archiveProcesses ?? [] as $archiveProcess) {
-                if ($archiveProcess->isApplicable(clone $this->filesystem, $options, $listContent)) {
-                    $archiveProcess->process(clone $this->filesystem, $options, $listContent);
-                }
+            if ($onAction !== null) {
+                $onAction($action);
             }
         }
 
         return true;
     }
 
-    public function run(): bool
-    {
-        $this->dirideaDirectories = $this->readDirideaDirectories();
-
-        return $this->processDirectories();
-    }
-
     /**
-     * @return bool
+     * What would "run()" do right now? This changes nothing.
+     *
+     * @return array<int, Action>
      */
-    private function processDirectories(): bool
+    public function plan(): array
     {
-        // init
-        $result = true;
+        $this->scan();
 
-        foreach ($this->dirideaDirectories as $dir) {
-            $listContents = $this->filesystem->listContents($dir->path())->toArray();
-            $tmpResult = $this->processContentHelper($listContents, $dir);
-            if ($tmpResult === false) {
-                $result = false;
-            }
+        $actions = [];
+        foreach ($this->steps() as [, , $action]) {
+            $actions[] = $action;
         }
 
-        return $result;
+        return $actions;
     }
 
     /**
-     * @return array<string, DirValueObject>
+     * All directories with a rule in the name.
+     *
+     * @return array<string, DirValueObject> <p>The key is the path, relative to the root directory.</p>
      */
-    private function readDirideaDirectories(): array
+    public function listDirectories(): array
     {
-        // init
-        $dirs = [];
+        $this->scanOnce();
 
-        $listContents = $this->filesystem->listContents('.', true);
-        foreach ($listContents as $listContent) {
-            if ($listContent->isDir()) {
-                $directory = $listContent->path();
+        return $this->dirideaDirectories;
+    }
 
-                $matches = [];
-                $count = preg_match(self::REGEX, $directory, $matches);
+    /**
+     * All directories which look like a rule, but are ignored because of a mistake in the name.
+     *
+     * @return array<string, string> <p>The key is the path, the value is the reason.</p>
+     */
+    public function invalidDirectories(): array
+    {
+        $this->scanOnce();
 
-                // DEBUG
-                //var_dump($matches);
+        return $this->invalidDirectories;
+    }
 
-                if ($count > 0) {
-                    $dirs[$listContent->path()] = new DirValueObject(
-                        $listContent->path(),
-                        $this->basePath,
-                        $matches['prefix'],
-                        $matches['location'],
-                        $matches['visibility'],
-                        isset($matches['timing_option']) ? \ltrim($matches['timing_option'], '_') : null,
-                        isset($matches['timing_value']) ? (int) $matches['timing_value'] : null,
-                        $matches['timing_unit'] ?? null,
-                        (isset($matches['encrypt']) ? \ltrim($matches['encrypt'], '_') : null) === 'encrypt',
-                        (isset($matches['backup']) ? \ltrim($matches['backup'], '_') : null) === 'backup',
-                        (isset($matches['cache']) ? \ltrim($matches['cache'], '_') : null) === 'cache'
-                    );
+    /**
+     * Everything the directory names promise, but Diridea can't deliver.
+     *
+     * @return array<int, string>
+     */
+    public function warnings(): array
+    {
+        $this->scanOnce();
+
+        $warnings = [];
+
+        foreach ($this->invalidDirectories as $path => $reason) {
+            $warnings[] = $path . ': ignored, ' . $reason;
+        }
+
+        $webNames = [];
+        foreach ($this->dirideaDirectories as $path => $dir) {
+            if ($dir->isEncryptDir() && ($this->encryptProcesses ?? []) === []) {
+                $warnings[] = $path . ': files are NOT encrypted, there is no encrypt process';
+            }
+
+            if ($dir->isBackupDir() && ($this->backupProcesses ?? []) === []) {
+                $warnings[] = $path . ': files are NOT backed up, there is no backup process';
+            }
+
+            if ($dir->isCacheDir() && ($this->cacheProcesses ?? []) === []) {
+                $warnings[] = $path . ': files are NOT cached, there is no cache process';
+            }
+
+            if ($dir->location() === DirValueObject::LOCATION_WEB) {
+                $name = basename($path);
+                if (isset($webNames[$name])) {
+                    $warnings[] = $path . ': can\'t be linked into the web root, "' . $webNames[$name] . '" has the same name';
+                } else {
+                    $webNames[$name] = $path;
                 }
             }
         }
 
-        return $dirs;
+        return $warnings;
     }
 
+    /**
+     * The steps are generated lazily: every "isApplicable()" sees the result of the steps before.
+     *
+     * @return \Generator<int, array{0: DirideaInterface, 1: StorageAttributes, 2: Action}>
+     */
+    private function steps(): \Generator
+    {
+        foreach ($this->dirideaDirectories as $path => $dir) {
+            // The location is about the directory itself, everything else is about the content.
+            yield from $this->stepsForProcesses(
+                Action::TYPE_LOCATION,
+                $this->locationProcesses,
+                $dir,
+                new DirectoryAttributes($path)
+            );
+
+            yield from $this->stepsForContent($dir, $path);
+        }
+    }
+
+    /**
+     * @return \Generator<int, array{0: DirideaInterface, 1: StorageAttributes, 2: Action}>
+     */
+    private function stepsForContent(DirValueObject $dir, string $path): \Generator
+    {
+        $subDirectories = [];
+
+        foreach ($this->listSorted($path) as $listContent) {
+            // Nested rule: the nearest directory name wins.
+            if (isset($this->dirideaDirectories[$listContent->path()])) {
+                continue;
+            }
+
+            yield from $this->stepsForProcesses(Action::TYPE_VISIBILITY, $this->visibilityProcesses, $dir, $listContent);
+            yield from $this->stepsForProcesses(Action::TYPE_LOCATION, $this->locationProcesses, $dir, $listContent);
+
+            if ($dir->isEncryptDir()) {
+                yield from $this->stepsForProcesses(Action::TYPE_ENCRYPT, $this->encryptProcesses, $dir, $listContent);
+            }
+
+            if ($dir->isBackupDir()) {
+                yield from $this->stepsForProcesses(Action::TYPE_BACKUP, $this->backupProcesses, $dir, $listContent);
+            }
+
+            if ($dir->isCacheDir()) {
+                yield from $this->stepsForProcesses(Action::TYPE_CACHE, $this->cacheProcesses, $dir, $listContent);
+            }
+
+            if ($dir->timingOption() === DirValueObject::TIMING_OPTION_EXPIRE) {
+                yield from $this->stepsForProcesses(Action::TYPE_EXPIRE, $this->expireProcesses, $dir, $listContent);
+            }
+
+            if ($dir->timingOption() === DirValueObject::TIMING_OPTION_ARCHIVE) {
+                yield from $this->stepsForProcesses(Action::TYPE_ARCHIVE, $this->archiveProcesses, $dir, $listContent);
+            }
+
+            if ($listContent->isDir()) {
+                $subDirectories[] = $listContent->path();
+            }
+        }
+
+        foreach ($subDirectories as $subDirectory) {
+            yield from $this->stepsForContent($dir, $subDirectory);
+        }
+    }
+
+    /**
+     * @param Action::TYPE_*                    $type
+     * @param null|array<int, DirideaInterface> $processes
+     *
+     * @return \Generator<int, array{0: DirideaInterface, 1: StorageAttributes, 2: Action}>
+     */
+    private function stepsForProcesses(
+        string            $type,
+        ?array            $processes,
+        DirValueObject    $dir,
+        StorageAttributes $listContent
+    ): \Generator
+    {
+        foreach ($processes ?? [] as $process) {
+            if (!$process->isApplicable($this->filesystem, $dir, $listContent)) {
+                continue;
+            }
+
+            $description = $process instanceof DescribableInterface
+                ? $process->describe($this->filesystem, $dir, $listContent)
+                : $type . ': ' . $listContent->path();
+
+            yield [$process, $listContent, new Action($type, $dir, $listContent->path(), $description)];
+        }
+    }
+
+    /**
+     * @return array<int, StorageAttributes>
+     */
+    private function listSorted(string $path): array
+    {
+        $listContents = $this->filesystem->listContents($path)->toArray();
+        usort(
+            $listContents,
+            static function (StorageAttributes $a, StorageAttributes $b): int {
+                return strcmp($a->path(), $b->path());
+            }
+        );
+
+        return $listContents;
+    }
+
+    private function scanOnce(): void
+    {
+        if (!$this->scanned) {
+            $this->scan();
+        }
+    }
+
+    private function scan(): void
+    {
+        $this->dirideaDirectories = [];
+        $this->invalidDirectories = [];
+
+        foreach ($this->filesystem->listContents('.', true) as $listContent) {
+            if (!$listContent->isDir()) {
+                continue;
+            }
+
+            $path = $listContent->path();
+
+            try {
+                $dir = DirNameParser::parse($path, $this->basePath);
+                if ($dir !== null) {
+                    $this->dirideaDirectories[$path] = $dir;
+                }
+            } catch (InvalidDirNameException $e) {
+                $this->invalidDirectories[$path] = $e->getMessage();
+            }
+        }
+
+        ksort($this->dirideaDirectories, SORT_STRING);
+        ksort($this->invalidDirectories, SORT_STRING);
+
+        $this->scanned = true;
+    }
 }
