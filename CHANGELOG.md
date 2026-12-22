@@ -1,3 +1,37 @@
 # Changelog
 
-### 
+### Unreleased
+
+**The names now mean what they say.** Please run `vendor/bin/diridea run ... --dry-run` before the first real run,
+because rules which were silently ignored before are now applied.
+
+#### Fixed
+
+- **Security:** `backend` directories (and their sub-directories) were symlinked into the public web path. They are not
+  linked anymore, and links which were created by older versions are removed on the next run.
+- `_encrypt` was never detected, and neither was a `_backup` / `_cache` after it. If you already have a custom encrypt
+  process: it will now be called, so make sure that it does not encrypt files twice (see the example in the README).
+- Nested rules (`articles--backend_private/supplier--web_public_archive30d`) used the rule of the parent directory.
+- Archived files were archived again on every run (`archiv/archiv/archiv/...`), and could overwrite each other.
+  Files which are already nested too deep are not moved back.
+- Empty `web` directories were not linked, and every sub-directory of a rule got its own link.
+- Links to a directory that does not exist anymore (e.g. after a move) are repaired.
+- The root path works without a trailing slash and as a relative path.
+- The link of a directory was only created by the first `Diridea` instance per PHP process.
+- `public` directories were set to `0740`, so the group could not enter them. It is `0750` now.
+- `expire` now also deletes sub-directories which are empty and old enough, this was planned but never reached.
+- The PSR-3 logger now gets every action, not only the path.
+- Requires Flysystem `^2.3.1 || ^3.0`: older versions don't recognize `private` files.
+
+#### Changed
+
+- Names are strict: `expire30days` or `web_public-old` are reported as invalid, instead of being half-understood.
+- The options after the visibility can be used in any order.
+- `DirValueObject->prefix()` contains only the prefix of the directory itself, not the parent path.
+
+#### Added
+
+- Command line tool `vendor/bin/diridea` with `explain`, `list` and `run [--dry-run]`.
+- `Diridea->plan()`, `->listDirectories()`, `->invalidDirectories()`, `->warnings()` and a callback for `->run()`.
+- `DirNameParser`, `DirValueObject->explain()`, `Action` and the optional `DescribableInterface` for processes.
+- Timing unit `w` (weeks).

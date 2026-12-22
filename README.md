@@ -14,7 +14,15 @@
 
 Diridea scans a root directory for folders whose names match a specific pattern. When a match is found, the library reads the encoded rules from the folder name and applies the corresponding operations (visibility changes, symlink creation, file deletion, archiving, etc.) to the files inside.
 
-This means your directory structure **is** your configuration — no separate config files needed.
+This means your directory structure **is** your configuration — no separate config files needed. `ls` is your audit:
+
+```console
+$ vendor/bin/diridea explain uploads--web_public_expire30d
+uploads--web_public_expire30d
+  - linked into the web root
+  - files are readable by the owner and the group
+  - files are deleted 30 days after their last change
+```
 
 ## Naming Convention
 
@@ -26,21 +34,25 @@ This means your directory structure **is** your configuration — no separate co
 |---|---|---|
 | `prefix` | any string | Human-readable identifier for the directory |
 | `location` | `web` \| `backend` | Whether the directory is web-accessible (symlinked) or backend-only |
-| `visibility` | `public` \| `private` | File permission level |
-| `timing_option` | `expire` \| `archive` | What to do when the timing threshold is reached |
-| `timing_value` | integer | The number of time units |
-| `timing_unit` | `d` (days) or `h` (hours) | Unit for the timing value |
-| `_encrypt` | optional flag | Mark files for encryption |
-| `_backup` | optional flag | Mark files for backup |
-| `_cache` | optional flag | Mark files for caching |
+| `visibility` | `public` \| `private` | `public`: readable by owner + group (`0640` / `0750`), `private`: readable by the owner only (`0600` / `0700`) |
+| `timing_option` | `expire` \| `archive` | Delete files, or move them into `archiv/`, when the timing threshold is reached |
+| `timing_value` | integer | The number of time units since the last change of the file |
+| `timing_unit` | `h` (hours), `d` (days) or `w` (weeks) | Unit for the timing value |
+| `_encrypt` | optional flag | Mark files for encryption (needs [your own process](#custom-processes)) |
+| `_backup` | optional flag | Mark files for backup (needs [your own process](#custom-processes)) |
+| `_cache` | optional flag | Mark files for caching (needs [your own process](#custom-processes)) |
 
-### Regex
+- The options after the visibility can be used in any order.
+- Sub-directories follow the rule of their parent, until a sub-directory has its own rule: **the nearest name wins**.
+- Names are strict. A typo doesn't become a guess, it is reported and the rule is not applied:
 
+```console
+$ vendor/bin/diridea explain cache--web_publik_expire1d backups--backend_private_expire6m
+cache--web_publik_expire1d
+  - INVALID: unknown visibility "publik", did you mean "public"?
+backups--backend_private_expire6m
+  - INVALID: invalid timing "expire6m", use a number (max. 6 digits) and a unit: h (hours), d (days) or w (weeks)
 ```
-#(?<prefix>.*?)--(?<location>web|backend)_(?<visibility>public|private)(?<timings>(?<timing_option>_expire|_archive)(?<timing_value>\d+)(?<timing_unit>[d|h]))?(?<encrypt>_encrypt)??(?<backup>_backup)?(?<cache>_cache?)?#
-```
-
-→ [Test it on regex101](https://regex101.com/r/wM17gy/1)
 
 ## Examples
 
@@ -59,6 +71,34 @@ composer require voku/diridea
 
 ## Usage
 
+### Command line
+
+```bash
+# What does a name mean? (exit code 1 for invalid names)
+vendor/bin/diridea explain uploads--web_public_expire30d
+
+# Show all rules + mistakes in the names (exit code 1 for invalid names, e.g. for your CI)
+vendor/bin/diridea list --path=storage
+
+# Look before you leap: show what would happen, without changing anything
+vendor/bin/diridea run --path=storage --web-path=public/web --dry-run
+
+# Do it
+vendor/bin/diridea run --path=storage --web-path=public/web
+```
+
+The dry-run prints exactly what the real run will do:
+
+```console
+$ vendor/bin/diridea run --path=/app/storage --web-path=/app/web --dry-run
+visibility: contracts--backend_private_encrypt/c.pdf to private
+move: logs--backend_private_archive1w/app.log into logs--backend_private_archive1w/archiv/app.log
+symlink: /app/storage/uploads--web_public_expire1d to /app/web/uploads--web_public_expire1d
+delete: uploads--web_public_expire1d/old.png
+Warning: contracts--backend_private_encrypt: files are NOT encrypted, there is no encrypt process
+3 rule(s), 4 action(s) planned, nothing was changed
+```
+
 ### Production mode
 
 ```php
@@ -71,21 +111,23 @@ $diridea = DirideaFactory::create(
 $result = $diridea->run();
 ```
 
-### Debug / dry-run mode
+### Dry-run
 
 ```php
-use voku\diridea\DirideaFactory;
+foreach ($diridea->plan() as $action) { // changes nothing
+    echo $action->type() . ' => ' . $action->path() . ' => ' . $action->description() . "\n";
+}
 
-$diridea = DirideaFactory::createDebug(
-    __DIR__ . '/storage/',
-    __DIR__ . '/public/web/'
-);
-$result = $diridea->run(); // prints planned actions, makes no changes
+$diridea->listDirectories();    // all directories with a rule
+$diridea->invalidDirectories(); // all directories with a mistake in the name
+$diridea->warnings();           // everything the names promise, but Diridea can't deliver
 ```
+
+`DirideaFactory::createDebug()` still works as well, it prints the planned actions on `run()`.
 
 ### PSR-3 logger integration
 
-Pass any PSR-3 compatible logger to capture what Diridea does:
+Pass any PSR-3 compatible logger to capture what Diridea does (every action as `debug`, broken promises as `warning`):
 
 ```php
 use voku\diridea\DirideaFactory;
@@ -109,23 +151,8 @@ $diridea->run();
 Diridea is designed to be called from a cron job or task scheduler. The library itself does not schedule anything — it simply processes your directory tree when called. A typical setup runs every hour:
 
 ```
-# /etc/cron.d/diridea
-0 * * * * www-data php /var/www/html/bin/diridea-run.php
-```
-
-`bin/diridea-run.php`:
-
-```php
-<?php
-require __DIR__ . '/../vendor/autoload.php';
-
-use voku\diridea\DirideaFactory;
-
-$diridea = DirideaFactory::create(
-    '/var/www/html/storage/',
-    '/var/www/html/public/web/'
-);
-$diridea->run();
+# /etc/cron.d/diridea (warnings and errors are written to stderr, so cron will mail them)
+0 * * * * www-data /var/www/html/vendor/bin/diridea run --path=/var/www/html/storage --web-path=/var/www/html/public/web > /dev/null
 ```
 
 ### Custom processes
@@ -156,6 +183,10 @@ Each process type implements a corresponding interface (`LocationInterface`, `Vi
 - `isApplicable(Filesystem, DirValueObject, StorageAttributes): bool` — decides whether the process should run for a given file/directory
 - `process(Filesystem, DirValueObject, StorageAttributes): void` — performs the actual operation
 
+Implement `DescribableInterface` as well, if you want a nice description of your process in the dry-run and in the log.
+
+> **Important:** Diridea runs again and again on the same files, so `isApplicable()` must return `false` if the work is already done. It is also called by `plan()`, so it must not change anything.
+
 #### Example: custom encrypt process
 
 ```php
@@ -166,19 +197,32 @@ use voku\diridea\processes\EncryptInterface;
 
 class MyEncryptProcess implements EncryptInterface
 {
+    private const MARKER = "diridea:v1\n";
+
+    private string $key;
+
+    public function __construct(string $key) // sodium_crypto_secretbox_keygen()
+    {
+        $this->key = $key;
+    }
+
     public function isApplicable(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): bool
     {
-        return $options->isEncryptDir() && $listContent->isFile();
+        // Without the marker, the files would be encrypted again on every run.
+        return $listContent->isFile()
+               && strncmp($filesystem->read($listContent->path()), self::MARKER, strlen(self::MARKER)) !== 0;
     }
 
     public function process(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): void
     {
-        $content = $filesystem->read($listContent->path());
-        $encrypted = sodium_crypto_secretbox($content, $nonce, $key); // example
-        $filesystem->write($listContent->path(), $encrypted);
+        $nonce = random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES); // is needed for the decryption, so we store it in the file
+        $encrypted = sodium_crypto_secretbox($filesystem->read($listContent->path()), $nonce, $this->key);
+        $filesystem->write($listContent->path(), self::MARKER . $nonce . $encrypted);
     }
 }
 ```
+
+Encrypting a file changes it, so an `expire` / `archive` timing starts again at that moment.
 
 #### Example: custom backup process (e.g. to S3)
 
@@ -201,7 +245,13 @@ class S3BackupProcess implements BackupInterface
 
     public function isApplicable(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): bool
     {
-        return $options->isBackupDir() && $listContent->isFile();
+        $path = $listContent->path();
+
+        return $listContent->isFile()
+               && (
+                   !$this->s3->fileExists('backup/' . $path)
+                   || $this->s3->lastModified('backup/' . $path) < $filesystem->lastModified($path)
+               );
     }
 
     public function process(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): void
@@ -230,7 +280,7 @@ storage/
 **What Diridea does each run:**
 - Creates (or keeps) a symlink `public/web/user_uploads--web_public_expire1d → storage/user_uploads--web_public_expire1d`
 - Sets file permissions to `public` (0640)
-- Deletes any file whose last-modified time is older than 24 hours
+- Deletes any file whose last-modified time is older than 24 hours, and sub-directories which are empty for that long
 
 ---
 
@@ -249,7 +299,7 @@ storage/
 
 **What Diridea does each run:**
 - Sets file permissions to `private` (0600) — no web symlink is created
-- Moves files older than 7 days into `article_images--backend_private_archive7d/archiv/`
+- Moves files older than 7 days into `article_images--backend_private_archive7d/archiv/` (an already archived file is never overwritten: `hero.jpg`, `hero.1.jpg`, ...)
 
 ---
 
@@ -266,12 +316,12 @@ storage/
     └── nda_company_xyz.pdf
 ```
 
-**What Diridea does each run (requires custom EncryptDefault and BackupDefault process implementations):**
+**What Diridea does each run (requires your own encrypt and backup processes):**
 - Sets file permissions to `private`
 - Encrypts each file in-place using your custom `EncryptInterface` process
 - Copies each file to remote storage using your custom `BackupInterface` process
 
-> **Note:** The library ships with interfaces for `encrypt` and `backup` but does **not** include default implementations for those operations — you must provide your own (see the custom process examples above).
+> **Note:** The library ships with interfaces for `encrypt` and `backup` but does **not** include default implementations for those operations — you must provide your own (see the custom process examples above). Until then, every run warns you that the files are **not** encrypted.
 
 ---
 
@@ -288,7 +338,7 @@ storage/
     └── styles.min.css
 ```
 
-**What Diridea does each run (requires custom CacheDefault process implementation):**
+**What Diridea does each run (requires your own cache process):**
 - Creates/maintains a symlink under `public/web/`
 - Sets file permissions to `public`
 - Invokes your custom `CacheInterface` process (e.g. warming a Redis or Varnish cache)
@@ -317,7 +367,7 @@ storage/
 | Interface | Purpose |
 |---|---|
 | `VisibilityInterface` | Set file/directory permissions |
-| `LocationInterface` | Create symlinks for web-accessible directories |
+| `LocationInterface` | Create symlinks for web-accessible directories, remove them for backend directories |
 | `ExpireInterface` | Delete files that have exceeded their TTL |
 | `ArchiveInterface` | Move files to an archive subdirectory after their TTL |
 | `EncryptInterface` | Encrypt files in marked directories |

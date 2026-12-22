@@ -1,0 +1,21 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+$autoloadFiles = [
+    $GLOBALS['_composer_autoload_path'] ?? '', // composer >= 2.2
+    __DIR__ . '/../vendor/autoload.php',       // standalone
+    __DIR__ . '/../../../autoload.php',        // installed as dependency
+];
+
+foreach ($autoloadFiles as $autoloadFile) {
+    if ($autoloadFile !== '' && is_file($autoloadFile)) {
+        require_once $autoloadFile;
+
+        exit((new voku\diridea\Cli(STDOUT, STDERR))->run(array_slice($argv, 1)));
+    }
+}
+
+fwrite(STDERR, 'Could not find the composer autoloader, please run "composer install".' . PHP_EOL);
+exit(1);

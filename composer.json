@@ -25,6 +25,9 @@
     "phpunit/phpunit": "^9.6",
     "phpstan/phpstan": "^1.0 || ^2.0"
   },
+  "bin": [
+    "bin/diridea"
+  ],
   "autoload": {
     "psr-4": {
       "voku\\diridea\\": "src/voku/diridea/"
