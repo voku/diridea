@@ -21,10 +21,11 @@ because rules which were silently ignored before are now applied.
 - `public` directories were set to `0740`, so the group could not enter them. It is `0750` now.
 - `expire` now also deletes sub-directories which are empty and old enough, this was planned but never reached.
 - The PSR-3 logger now gets every action, not only the path.
-- Requires Flysystem `^2.3.1 || ^3.0`: older versions don't recognize `private` files.
 
 #### Changed
 
+- Requires PHP `^8.0.2` and Flysystem `^3.0`. All Flysystem versions for PHP 7.4 are affected by CVE-2026-102601, so current
+  Composer versions refuse to install them.
 - Names are strict: `expire30days` or `web_public-old` are reported as invalid, instead of being half-understood.
 - The options after the visibility can be used in any order.
 - `DirValueObject->prefix()` contains only the prefix of the directory itself, not the parent path.
