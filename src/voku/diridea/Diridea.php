@@ -18,6 +18,7 @@ use voku\diridea\processes\DescribableInterface;
 use voku\diridea\processes\DirideaInterface;
 use voku\diridea\processes\EncryptInterface;
 use voku\diridea\processes\ExpireInterface;
+use voku\diridea\processes\LinkedPathsInterface;
 use voku\diridea\processes\LocationInterface;
 use voku\diridea\processes\VisibilityInterface;
 
@@ -517,8 +518,26 @@ final class Diridea
      */
     private function cleanUpSteps(): \Generator
     {
+        $done = [];
         foreach ($this->backendDirectories() as $path => $dir) {
-            yield from $this->stepsForLocation($dir, new DirectoryAttributes($path));
+            foreach ($this->stepsForLocation($dir, new DirectoryAttributes($path)) as $step) {
+                $done[$step[2]->path()] = true;
+
+                yield $step;
+            }
+        }
+
+        // Sub-directories which can't be found, because their parent can't be read.
+        foreach ($this->linkedPaths() as $path) {
+            $rule = $this->nearestRule($path);
+            if ($rule !== null && $rule->location() === DirValueObject::LOCATION_BACKEND && !isset($done[$path])) {
+                yield from $this->stepsForProcesses(
+                    Action::TYPE_LOCATION,
+                    $this->locationProcesses,
+                    $rule,
+                    new DirectoryAttributes($path)
+                );
+            }
         }
 
         foreach ($this->exposingDirectories() as $path => $backendDir) {
@@ -665,11 +684,44 @@ final class Diridea
 
             return null;
         } catch (\Exception $e) {
-            $this->scan($this->listReadableRecursive('.'));
+            $this->scan($this->listForCleanUp());
             $this->scanned = false;
 
             return $e;
         }
+    }
+
+    /**
+     * Everything that can be found without a complete scan: whatever is readable, and whatever is already published.
+     *
+     * @return \Generator<int, StorageAttributes>
+     */
+    private function listForCleanUp(): \Generator
+    {
+        yield from $this->listReadableRecursive('.');
+
+        foreach ($this->linkedPaths() as $path) {
+            yield from $this->listReadableRecursive($path);
+
+            for ($parent = $path; $parent !== '.'; $parent = dirname($parent)) {
+                yield new DirectoryAttributes($parent);
+            }
+        }
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function linkedPaths(): array
+    {
+        $paths = [];
+        foreach ($this->locationProcesses ?? [] as $process) {
+            if ($process instanceof LinkedPathsInterface) {
+                $paths = array_merge($paths, $process->linkedPaths($this->basePath));
+            }
+        }
+
+        return array_values(array_unique($paths));
     }
 
     /**
@@ -682,6 +734,14 @@ final class Diridea
 
             if ($listContent->isDir()) {
                 yield from $this->listReadableRecursive($listContent->path());
+            }
+        }
+
+        // Symlinks are not followed, but the name can be a rule, e.g. if a "backend" directory was moved to another disk.
+        $directory = rtrim($this->basePath, '/') . '/' . $path;
+        foreach (@scandir($directory) ?: [] as $name) {
+            if (is_link($directory . '/' . $name)) {
+                yield new DirectoryAttributes($path === '.' ? $name : $path . '/' . $name);
             }
         }
     }

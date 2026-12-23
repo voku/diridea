@@ -188,6 +188,8 @@ Each process type implements a corresponding interface (`LocationInterface`, `Vi
 
 Implement `DescribableInterface` as well, if you want a nice description of your process in the dry-run and in the log.
 
+Implement `LinkedPathsInterface` as well, if your own location process publishes directories: Diridea can then unpublish `backend` directories even if the root directory can't be read completely.
+
 > **Important:** Diridea runs again and again on the same files, so `isApplicable()` must return `false` if the work is already done. It is also called by `plan()`, so it must not change anything.
 
 #### Example: custom encrypt process

@@ -342,11 +342,12 @@ final class DirideaTest extends TempDirTestCase
             symlink($this->storage . '/' . $name . '--backend_private', $this->web . '/' . $name . '--backend_private');
             symlink($this->storage . '/' . $name . '--backend_private/sub_' . $name, $this->web . '/sub_' . $name);
         }
-        $this->dir('a--backend_private/locked');
+        $this->dir('b--backend_private/deep');
+        symlink($this->storage . '/b--backend_private/deep', $this->web . '/deep');
         $this->dir('new--web_public');
-        chmod($this->storage . '/a--backend_private/locked', 0000);
+        chmod($this->storage . '/b--backend_private', 0000);
 
-        $isRoot = is_readable($this->storage . '/a--backend_private/locked');
+        $isRoot = is_readable($this->storage . '/b--backend_private');
         if ($isRoot) { // "root" can read everything
             chmod($this->web, 0777);
             posix_seteuid(65534);
@@ -361,11 +362,85 @@ final class DirideaTest extends TempDirTestCase
             if ($isRoot) {
                 posix_seteuid(0);
             }
-            chmod($this->storage . '/a--backend_private/locked', 0755);
+            chmod($this->storage . '/b--backend_private', 0755);
         }
 
-        $this->assertStringContainsString('a--backend_private/locked', $error);
+        $this->assertStringContainsString('b--backend_private', $error);
         $this->assertSame([], $this->webLinks());
+    }
+
+    /**
+     * @dataProvider provideMovedDirectories
+     *
+     * @param array<int, string>    $directories
+     * @param array<string, string> $moved
+     * @param array<int, string>    $links
+     */
+    public function testMovedDirectoryWithASymlinkDoesNotKeepLeakedLinks(array $directories, array $moved, array $links): void
+    {
+        foreach ($directories as $directory) {
+            $this->file($directory . '/password.txt');
+        }
+        foreach ($moved as $target => $path) {
+            symlink($this->storage . '/' . $target, $this->storage . '/root/' . $path);
+        }
+        $this->dir('root/new--web_public');
+        foreach ($links as $path) {
+            symlink($this->storage . '/root/' . $path, $this->web . '/' . basename($path));
+        }
+
+        $diridea = DirideaFactory::create($this->storage . '/root', $this->web);
+
+        $planError = '';
+        try {
+            $diridea->plan();
+        } catch (\RuntimeException $e) {
+            $planError = $e->getMessage();
+        }
+
+        try {
+            $diridea->run();
+            $this->fail('the symlink should be reported');
+        } catch (FilesystemException $e) {
+            $this->assertStringContainsString($this->storage . '/root/', $e->getMessage());
+        }
+
+        $this->assertSame([], $this->webLinks());
+        $this->assertSame(count($links), substr_count($planError, 'remove symlink: '), 'every link is planned once');
+    }
+
+    /**
+     * @return array<string, array{0: array<int, string>, 1: array<string, string>, 2: array<int, string>}>
+     */
+    public function provideMovedDirectories(): array
+    {
+        return [
+            'the "backend" directory' => [
+                ['disk/x/sub', 'root/other'],
+                ['disk/x' => 'secret--backend_private'],
+                ['secret--backend_private', 'secret--backend_private/sub'],
+            ],
+            'a parent' => [
+                ['disk/project/secret--backend_private/sub', 'root/other'],
+                ['disk/project' => 'project'],
+                ['project/secret--backend_private', 'project/secret--backend_private/sub'],
+            ],
+            'only the link to a sub-directory is left' => [
+                ['disk/x/sub/deep', 'root/other'],
+                ['disk/x' => 'secret--backend_private'],
+                ['secret--backend_private/sub/deep'],
+            ],
+            'a "backend" directory in a "web" directory' => [
+                ['disk/x', 'root/up--web_public/sub'],
+                ['disk/x' => 'up--web_public/sub/secret--backend_private'],
+                ['up--web_public', 'up--web_public/sub'],
+            ],
+            'a "web" directory with a "backend" directory' => [
+                ['disk/up/secret--backend_private', 'root/other'],
+                ['disk/up' => 'up--web_public'],
+                ['up--web_public'],
+            ],
+        ];
     }
 
     /**

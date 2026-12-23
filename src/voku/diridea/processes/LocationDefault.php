@@ -11,7 +11,7 @@ use voku\diridea\DirValueObject;
 /**
  * Links "web" directories into the public web path and takes care that "backend" directories are not linked there.
  */
-class LocationDefault implements LocationInterface, DescribableInterface
+class LocationDefault implements LocationInterface, DescribableInterface, LinkedPathsInterface
 {
     private string $publicWebPath;
 
@@ -74,6 +74,36 @@ class LocationDefault implements LocationInterface, DescribableInterface
                . ($isBlocked ? ' (NOT possible, there already exists something else)' : '');
     }
 
+    public function linkedPaths(string $basePath): array
+    {
+        $root = realpath($this->absolutePath($basePath));
+        $paths = [];
+
+        foreach (@scandir($this->publicWebPath) ?: [] as $name) {
+            $link = rtrim($this->publicWebPath, '/') . '/' . $name;
+            $target = is_link($link) ? readlink($link) : false;
+            if ($root === false || $target === false) {
+                continue;
+            }
+
+            // Only the parents are resolved: the target itself can be a symlink to somewhere else, or not readable.
+            $parent = $this->absolutePath($target, dirname($link));
+            $path = '';
+            while (dirname($parent) !== $parent) {
+                $path = basename($parent) . ($path === '' ? '' : '/' . $path);
+                $parent = dirname($parent);
+
+                if (realpath($parent) === $root) {
+                    $paths[] = $path;
+
+                    break;
+                }
+            }
+        }
+
+        return $paths;
+    }
+
     private function link(StorageAttributes $listContent): string
     {
         return rtrim($this->publicWebPath, '/') . '/' . basename($listContent->path());
@@ -84,11 +114,15 @@ class LocationDefault implements LocationInterface, DescribableInterface
      */
     private function target(DirValueObject $options, StorageAttributes $listContent): string
     {
-        $basePath = $options->basePath();
-        if (preg_match('#^(?:[/\\\\]|[a-zA-Z]:)#', $basePath) !== 1) {
-            $basePath = getcwd() . '/' . $basePath;
+        return rtrim($this->absolutePath($options->basePath()), '/') . '/' . $listContent->path();
+    }
+
+    private function absolutePath(string $path, ?string $directory = null): string
+    {
+        if (preg_match('#^(?:[/\\\\]|[a-zA-Z]:)#', $path) === 1) {
+            return $path;
         }
 
-        return rtrim($basePath, '/') . '/' . $listContent->path();
+        return ($directory ?? getcwd()) . '/' . $path;
     }
 }
