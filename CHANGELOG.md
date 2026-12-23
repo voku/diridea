@@ -1,6 +1,8 @@
 # Changelog
 
-### Unreleased
+### 1.0.0 (2026-12-23)
+
+This is the first tagged release. The entries compare it with the untagged code before (`dev-main`).
 
 **The names now mean what they say.** Please run `vendor/bin/diridea run ... --dry-run` before the first real run,
 because rules which were silently ignored before are now applied.
