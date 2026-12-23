@@ -9,7 +9,9 @@ because rules which were silently ignored before are now applied.
 
 - **Security:** `backend` directories (and their sub-directories) were symlinked into the public web path. They are not
   linked anymore, and links which were created by older versions are removed on the next run, also if the name is not
-  valid anymore (`secrets--backend_private_v2`).
+  valid anymore (`secrets--backend_private_v2`). If a link can't be removed, the other ones are still removed, and the
+  run stops with an error. Only links with the name of the directory which lead to exactly this directory are removed,
+  so please check your web root yourself for links with other names or into a copy of the root directory.
 - `web` directories are linked last, when the permissions of the files are already set.
 - `_encrypt` was never detected, and neither was a `_backup` / `_cache` after it. If you already have a custom encrypt
   process: it will now be called, so make sure that it does not encrypt files twice (see the example in the README).

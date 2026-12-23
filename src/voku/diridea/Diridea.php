@@ -175,6 +175,8 @@ final class Diridea
      * Apply the rules.
      *
      * @param null|callable(Action): void $onAction <p>Is called after every applied action.</p>
+     *
+     * @throws \RuntimeException if "backend" directories are still linked into the web root, nothing else is applied then
      */
     public function run(?callable $onAction = null): bool
     {
@@ -186,8 +188,28 @@ final class Diridea
             }
         }
 
+        $failures = [];
         foreach ($this->steps() as [$process, $listContent, $action]) {
-            $process->process($this->filesystem, $action->directory(), $listContent);
+            $isCleanUp = $action->type() === Action::TYPE_LOCATION
+                         &&
+                         $action->directory()->location() === DirValueObject::LOCATION_BACKEND;
+
+            if (!$isCleanUp) {
+                $this->throwFailures($failures);
+            }
+
+            try {
+                $process->process($this->filesystem, $action->directory(), $listContent);
+            } catch (\Exception $e) {
+                if (!$isCleanUp) {
+                    throw $e;
+                }
+
+                // One link that can't be removed must not keep the other links in the web root.
+                $failures[] = $e;
+
+                continue;
+            }
 
             $this->log($action->description());
 
@@ -196,7 +218,28 @@ final class Diridea
             }
         }
 
+        $this->throwFailures($failures);
+
         return true;
+    }
+
+    /**
+     * @param array<int, \Exception> $failures
+     */
+    private function throwFailures(array $failures): void
+    {
+        if ($failures === []) {
+            return;
+        }
+
+        $messages = array_map(
+            static function (\Exception $e): string {
+                return $e->getMessage();
+            },
+            $failures
+        );
+
+        throw new \RuntimeException(implode("\n", $messages), 0, $failures[0]);
     }
 
     /**

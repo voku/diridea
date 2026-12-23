@@ -14,6 +14,7 @@ use voku\diridea\DirNameParser;
 use voku\diridea\DirValueObject;
 use voku\diridea\processes\EncryptInterface;
 use voku\diridea\processes\ExpireDefault;
+use voku\diridea\processes\LocationDefault;
 
 /**
  * @internal
@@ -168,6 +169,41 @@ final class DirideaTest extends TempDirTestCase
 
         $this->assertSame(['a--web_public'], $this->webLinks());
         $this->assertSame('600', $this->mode('z--backend_private/password.txt'));
+    }
+
+    public function testLinkThatCanNotBeRemovedDoesNotKeepOtherLeakedLinks(): void
+    {
+        foreach (['a', 'b', 'c'] as $name) {
+            $this->file($name . '--backend_private/password.txt');
+            symlink($this->storage . '/' . $name . '--backend_private', $this->web . '/' . $name . '--backend_private');
+        }
+        $this->dir('uploads--web_public');
+
+        $location = new class($this->web) extends LocationDefault {
+            public function process(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): void
+            {
+                if ($options->prefix() !== 'c' && $options->location() === DirValueObject::LOCATION_BACKEND) {
+                    throw new \RuntimeException('Could not remove symlink: ' . $listContent->path());
+                }
+
+                parent::process($filesystem, $options, $listContent);
+            }
+        };
+        $diridea = new Diridea(LocalFilesystemAdapter::class, $this->storage, null, null, [$location]);
+
+        $done = [];
+        try {
+            $diridea->run(static function (Action $action) use (&$done): void {
+                $done[] = $action->path();
+            });
+            $this->fail('the links should not be removable');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('symlink: a--backend_private', $e->getMessage());
+            $this->assertStringContainsString('symlink: b--backend_private', $e->getMessage());
+        }
+
+        $this->assertSame(['c--backend_private'], $done, 'nothing new is linked as long as the clean-up is not complete');
+        $this->assertSame(['a--backend_private', 'b--backend_private'], $this->webLinks());
     }
 
     public function testForeignLinkWithTheNameOfABackendDirectoryIsKept(): void
