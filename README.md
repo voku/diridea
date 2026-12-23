@@ -45,8 +45,8 @@ uploads--web_public_expire30d
 - The options after the visibility can be used in any order.
 - Sub-directories follow the rule of their parent, until a sub-directory has its own rule: **the nearest name wins**.
 - Don't put a `backend` directory into a `web` directory: it would be reachable through the link of its parent. So Diridea doesn't link such a `web` directory, removes an existing link to it, and tells you which directory to move out. The other rules are still applied.
-- Don't put symlinks into the root directory: Diridea stops with an error if it can't read everything. Before that, it only removes the links to `backend` directories from the web root.
-- A symlink in the root directory whose target is missing (e.g. because the disk isn't mounted) is skipped without an error, and an old link to it stays in the web root. Once the target is back, its files are public again until the next run removes the link.
+- Don't put symlinks into the root directory: Diridea stops with an error if it can't read everything. Before that, it only removes the links which make a `backend` directory reachable, so a `web` directory with a `backend` directory in it goes offline as well.
+- A symlink in the root directory whose target is missing (e.g. because the disk isn't mounted) is skipped without an error by current Flysystem versions. An old link to a `backend` directory is still removed, but Diridea can't see a missing `backend` directory inside of a `web` directory: if the link of the `web` directory exists, those files are public once the target is back, until the next run.
 - Names are strict. A typo doesn't become a guess, it is reported and the rule is not applied:
 
 ```console

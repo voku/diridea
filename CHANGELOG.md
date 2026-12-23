@@ -11,9 +11,10 @@ because rules which were silently ignored before are now applied.
   linked anymore, and links which were created by older versions are removed on the next run, also if the name is not
   valid anymore (`secrets--backend_private_v2`). If a link can't be removed, the other ones are still removed, and the
   run stops with an error. The same applies if something in the root directory can't be read (e.g. a directory without
-  permission, or a symlink to a directory that was moved): the run still stops with an error, but the links to `backend`
-  directories are removed before. Only links with the name of the directory which lead to exactly this directory are
-  removed, so please check your web root yourself for links with other names or into a copy of the root directory.
+  permission, or a symlink to an existing directory): the run still stops with an error, but the links which make a
+  `backend` directory reachable are removed before. Only links with the name of the directory which lead to exactly this
+  directory are removed, so please check your web root yourself for links with other names or into a copy of the root
+  directory.
 - **Security, behavior change:** a `web` directory with a `backend` directory in it is not linked into the public web path
   anymore, and an existing link to it is removed, because everything in it was reachable. **Such a directory goes offline
   with the update**, until you move the `backend` directory out of it. `diridea list --path=...` shows the affected

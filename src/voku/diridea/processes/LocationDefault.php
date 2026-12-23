@@ -29,9 +29,7 @@ class LocationDefault implements LocationInterface, DescribableInterface, Linked
         $link = $this->link($listContent);
 
         if ($options->location() === DirValueObject::LOCATION_BACKEND) {
-            return is_link($link)
-                   &&
-                   realpath($link) === realpath($this->target($options, $listContent));
+            return is_link($link) && $this->isLinkTo($link, $options, $listContent);
         }
 
         // The link of a "web" directory is missing or broken, e.g. because the root directory was moved.
@@ -76,32 +74,52 @@ class LocationDefault implements LocationInterface, DescribableInterface, Linked
 
     public function linkedPaths(string $basePath): array
     {
-        $root = realpath($this->absolutePath($basePath));
         $paths = [];
-
         foreach (@scandir($this->publicWebPath) ?: [] as $name) {
-            $link = rtrim($this->publicWebPath, '/') . '/' . $name;
-            $target = is_link($link) ? readlink($link) : false;
-            if ($root === false || $target === false) {
-                continue;
-            }
-
-            // Only the parents are resolved: the target itself can be a symlink to somewhere else, or not readable.
-            $parent = $this->absolutePath($target, dirname($link));
-            $path = '';
-            while (dirname($parent) !== $parent) {
-                $path = basename($parent) . ($path === '' ? '' : '/' . $path);
-                $parent = dirname($parent);
-
-                if (realpath($parent) === $root) {
-                    $paths[] = $path;
-
-                    break;
-                }
+            $path = $this->linkedPath(rtrim($this->publicWebPath, '/') . '/' . $name, $basePath);
+            if ($path !== null) {
+                $paths[] = $path;
             }
         }
 
         return $paths;
+    }
+
+    /**
+     * The target of the link, relative to the root directory.
+     */
+    private function linkedPath(string $link, string $basePath): ?string
+    {
+        $root = realpath($this->absolutePath($basePath));
+        $target = is_link($link) ? readlink($link) : false;
+        if ($root === false || $target === false) {
+            return null;
+        }
+
+        // Only the parents are resolved: the target itself can be missing, not readable or a symlink to somewhere else.
+        $parent = $this->absolutePath($target, dirname($link));
+        $path = '';
+        while (dirname($parent) !== $parent) {
+            $path = basename($parent) . ($path === '' ? '' : '/' . $path);
+            $parent = dirname($parent);
+
+            if (realpath($parent) === $root) {
+                return $path;
+            }
+        }
+
+        return null;
+    }
+
+    private function isLinkTo(string $link, DirValueObject $options, StorageAttributes $listContent): bool
+    {
+        $linked = realpath($link);
+        $target = realpath($this->target($options, $listContent));
+
+        // Two targets which can't be resolved are not the same: the link can lead to something else that is missing.
+        return $linked === false && $target === false
+            ? $this->linkedPath($link, $options->basePath()) === $listContent->path()
+            : $linked === $target;
     }
 
     private function link(StorageAttributes $listContent): string

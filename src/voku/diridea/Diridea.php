@@ -475,6 +475,40 @@ final class Diridea
     }
 
     /**
+     * Also for directories which were not found by the scan.
+     */
+    private function nearestRuleByName(string $path): ?DirValueObject
+    {
+        foreach ($this->withParents($path) as $current) {
+            try {
+                $dir = DirNameParser::parse($current, $this->basePath);
+            } catch (InvalidDirNameException $e) {
+                $dir = DirNameParser::parseInvalidBackend($current, $this->basePath);
+            }
+
+            if ($dir !== null) {
+                return $dir;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array<int, string> <p>The path itself first.</p>
+     */
+    private function withParents(string $path): array
+    {
+        $paths = [];
+        while ($path !== '.' && $path !== dirname($path)) {
+            $paths[] = $path;
+            $path = dirname($path);
+        }
+
+        return $paths;
+    }
+
+    /**
      * @return array<string, DirValueObject>
      */
     private function backendDirectories(): array
@@ -527,9 +561,9 @@ final class Diridea
             }
         }
 
-        // Sub-directories which can't be found, because their parent can't be read.
+        // Whatever the scan can't find, because it (or a parent) can't be read, or is a symlink with a missing target.
         foreach ($this->linkedPaths() as $path) {
-            $rule = $this->nearestRule($path);
+            $rule = $this->nearestRuleByName($path);
             if ($rule !== null && $rule->location() === DirValueObject::LOCATION_BACKEND && !isset($done[$path])) {
                 yield from $this->stepsForProcesses(
                     Action::TYPE_LOCATION,
@@ -703,8 +737,8 @@ final class Diridea
         foreach ($this->linkedPaths() as $path) {
             yield from $this->listReadableRecursive($path);
 
-            for ($parent = $path; $parent !== '.'; $parent = dirname($parent)) {
-                yield new DirectoryAttributes($parent);
+            foreach ($this->withParents($path) as $directory) {
+                yield new DirectoryAttributes($directory);
             }
         }
     }

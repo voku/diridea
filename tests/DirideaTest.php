@@ -15,7 +15,9 @@ use voku\diridea\DirNameParser;
 use voku\diridea\DirValueObject;
 use voku\diridea\processes\EncryptInterface;
 use voku\diridea\processes\ExpireDefault;
+use voku\diridea\processes\LinkedPathsInterface;
 use voku\diridea\processes\LocationDefault;
+use voku\diridea\processes\LocationInterface;
 
 /**
  * @internal
@@ -441,6 +443,93 @@ final class DirideaTest extends TempDirTestCase
                 ['up--web_public'],
             ],
         ];
+    }
+
+    /**
+     * @dataProvider provideLinksWithAMissingTarget
+     */
+    public function testLinkWithAMissingTargetIsOnlyRemovedIfItLeadsToTheBackendDirectory(
+        string $path,
+        string $linkTarget,
+        bool $scanFails,
+        bool $isRemoved
+    ): void {
+        $this->dir('root/other');
+        symlink($this->storage . '/disk/not-mounted', $this->storage . '/root/' . explode('/', $path)[0]);
+        symlink($this->storage . '/' . $linkTarget, $this->web . '/' . basename($path));
+        if ($scanFails) {
+            $this->dir('disk/other');
+            symlink($this->storage . '/disk/other', $this->storage . '/root/z');
+        }
+
+        $diridea = DirideaFactory::create($this->storage . '/root', $this->web);
+
+        try {
+            $isPlanned = $diridea->plan() !== [];
+            $this->assertFalse($scanFails);
+        } catch (\RuntimeException $e) {
+            // Old Flysystem versions also stop at a symlink with a missing target.
+            $isPlanned = strpos($e->getMessage(), 'remove symlink: ') !== false;
+        }
+
+        try {
+            $diridea->run();
+            $this->assertFalse($scanFails);
+        } catch (FilesystemException $e) {
+            $this->assertStringContainsString($this->storage . '/root/', $e->getMessage());
+        }
+
+        $this->assertSame($isRemoved, $isPlanned);
+        $this->assertSame($isRemoved ? [] : [basename($path)], $this->webLinks());
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: string, 2: bool, 3: bool}>
+     */
+    public function provideLinksWithAMissingTarget(): array
+    {
+        $links = [
+            'to the directory' => ['secret--backend_private', 'root/secret--backend_private', true],
+            'to a sub-directory' => ['secret--backend_private/sub', 'root/secret--backend_private/sub', true],
+            'to a directory in a moved parent' => ['project/secret--backend_private', 'root/project/secret--backend_private', true],
+            'to an invalid name' => ['secret--backend_private_v2', 'root/secret--backend_private_v2', true],
+            'to somewhere else' => ['secret--backend_private', 'disk/something-else', false],
+            'to a "web" directory' => ['up--web_public', 'root/up--web_public', false],
+        ];
+
+        $data = [];
+        foreach ($links as $name => [$path, $linkTarget, $isRemoved]) {
+            $data[$name] = [$path, $linkTarget, false, $isRemoved];
+            $data[$name . ', the scan fails'] = [$path, $linkTarget, true, $isRemoved];
+        }
+
+        return $data;
+    }
+
+    public function testLinkedPathsOfACustomProcessCanNotStopTheCleanUp(): void
+    {
+        $this->dir('root/other');
+        $this->dir('disk');
+        symlink($this->storage . '/disk', $this->storage . '/root/z');
+
+        $process = new class () implements LocationInterface, LinkedPathsInterface {
+            public function isApplicable(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): bool
+            {
+                return false;
+            }
+
+            public function process(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): void
+            {
+            }
+
+            public function linkedPaths(string $basePath): array
+            {
+                return ['/x/y', '/', ''];
+            }
+        };
+
+        $this->expectException(FilesystemException::class);
+        (new Diridea(LocalFilesystemAdapter::class, $this->storage . '/root', null, null, [$process]))->run();
     }
 
     /**
