@@ -335,6 +335,58 @@ final class DirideaTest extends TempDirTestCase
         $this->assertSame(['a--backend_private', 'ok--web_public', 'sub'], $this->webLinks());
     }
 
+    public function testUnreadableDirectoryDoesNotKeepLeakedLinks(): void
+    {
+        foreach (['a', 'z'] as $name) {
+            $this->file($name . '--backend_private/sub_' . $name . '/password.txt');
+            symlink($this->storage . '/' . $name . '--backend_private', $this->web . '/' . $name . '--backend_private');
+            symlink($this->storage . '/' . $name . '--backend_private/sub_' . $name, $this->web . '/sub_' . $name);
+        }
+        $this->dir('a--backend_private/locked');
+        $this->dir('new--web_public');
+        chmod($this->storage . '/a--backend_private/locked', 0000);
+
+        $isRoot = is_readable($this->storage . '/a--backend_private/locked');
+        if ($isRoot) { // "root" can read everything
+            chmod($this->web, 0777);
+            posix_seteuid(65534);
+        }
+
+        try {
+            $this->diridea()->run();
+            $error = '';
+        } catch (\Exception $e) {
+            $error = $e->getMessage();
+        } finally {
+            if ($isRoot) {
+                posix_seteuid(0);
+            }
+            chmod($this->storage . '/a--backend_private/locked', 0755);
+        }
+
+        $this->assertStringContainsString('a--backend_private/locked', $error);
+        $this->assertSame([], $this->webLinks());
+    }
+
+    /**
+     * Flysystem refuses to read a directory with such a name.
+     */
+    public function testNameWithAControlCharacterDoesNotKeepLeakedLinks(): void
+    {
+        $this->file("a\tb--backend_private/password.txt");
+        $this->file('z--backend_private/password.txt');
+        symlink($this->storage . '/z--backend_private', $this->web . '/z--backend_private');
+
+        try {
+            $this->diridea()->run();
+            $this->fail('the name should be reported');
+        } catch (FilesystemException $e) {
+            $this->assertStringContainsString("a\tb--backend_private", $e->getMessage());
+        }
+
+        $this->assertSame([], $this->webLinks());
+    }
+
     private function storageWithSymlinkAndLeakedLinks(): void
     {
         $this->file('a--backend_private/sub/password.txt');

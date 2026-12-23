@@ -183,8 +183,8 @@ final class Diridea
      *
      * @param null|callable(Action): void $onAction <p>Is called after every applied action.</p>
      *
-     * @throws \RuntimeException if "backend" directories are still linked into the web root, or if there is a symlink in the
-     *                           root directory: only the links to "backend" directories are removed then
+     * @throws \RuntimeException if "backend" directories are still linked into the web root, or if something in the
+     *                           root directory can't be read, e.g. a symlink: only the links to "backend" directories are removed then
      */
     public function run(?callable $onAction = null): bool
     {
@@ -261,8 +261,8 @@ final class Diridea
     /**
      * What would "run()" do right now? This changes nothing.
      *
-     * @throws \RuntimeException if "run()" would stop because of a symlink in the root directory, the message contains
-     *                           the links which are removed before
+     * @throws \RuntimeException if "run()" would stop because the root directory can't be read completely, the message
+     *                           contains the links which are removed before
      *
      * @return array<int, Action>
      */
@@ -548,7 +548,7 @@ final class Diridea
             return;
         }
 
-        foreach ($this->listSorted($this->cleanUpFilesystem, $listContent->path()) as $subContent) {
+        foreach ($this->listReadable($listContent->path()) as $subContent) {
             if (
                 !isset($this->dirideaDirectories[$subContent->path()])
                 &&
@@ -649,7 +649,7 @@ final class Diridea
     private function scanOnce(): void
     {
         if (!$this->scanned) {
-            $this->scan($this->filesystem);
+            $this->scan($this->filesystem->listContents('.', true));
         }
     }
 
@@ -661,30 +661,57 @@ final class Diridea
     private function scanForCleanUpAtLeast(): ?\Exception
     {
         try {
-            $this->scan($this->filesystem);
+            $this->scan($this->filesystem->listContents('.', true));
 
             return null;
         } catch (\Exception $e) {
-            try {
-                $this->scan($this->cleanUpFilesystem);
-            } catch (\Exception $ignored) {
-                throw $e;
-            }
-
+            $this->scan($this->listReadableRecursive('.'));
             $this->scanned = false;
 
             return $e;
         }
     }
 
-    private function scan(Filesystem $filesystem): void
+    /**
+     * @return \Generator<int, StorageAttributes>
+     */
+    private function listReadableRecursive(string $path): \Generator
+    {
+        foreach ($this->listReadable($path) as $listContent) {
+            yield $listContent;
+
+            if ($listContent->isDir()) {
+                yield from $this->listReadableRecursive($listContent->path());
+            }
+        }
+    }
+
+    /**
+     * Only for the clean-up: whatever can't be read must not keep the links to other directories in the web root.
+     * It is not hidden, the scan or the next step fails because of it.
+     *
+     * @return array<int, StorageAttributes>
+     */
+    private function listReadable(string $path): array
+    {
+        try {
+            return $this->listSorted($this->cleanUpFilesystem, $path);
+        } catch (\Exception $e) {
+            return [];
+        }
+    }
+
+    /**
+     * @param iterable<StorageAttributes> $listContents
+     */
+    private function scan(iterable $listContents): void
     {
         $this->scanned = false;
         $this->dirideaDirectories = [];
         $this->invalidDirectories = [];
         $this->invalidBackendDirectories = [];
 
-        foreach ($filesystem->listContents('.', true) as $listContent) {
+        foreach ($listContents as $listContent) {
             if (!$listContent->isDir()) {
                 continue;
             }
