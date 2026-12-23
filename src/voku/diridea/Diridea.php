@@ -654,7 +654,9 @@ final class Diridea
     }
 
     /**
-     * @return null|\Exception <p>The reason, if the scan is not complete and only the clean-up is possible.</p>
+     * Returns the reason, if the scan is not complete and only the clean-up is possible.
+     *
+     * @return null|\Exception
      */
     private function scanForCleanUpAtLeast(): ?\Exception
     {

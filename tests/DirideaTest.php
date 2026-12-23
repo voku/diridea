@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 use League\Flysystem\DirectoryAttributes;
 use League\Flysystem\Filesystem;
+use League\Flysystem\FilesystemException;
 use League\Flysystem\Local\LocalFilesystemAdapter;
 use League\Flysystem\StorageAttributes;
-use League\Flysystem\UnableToListContents;
 use Psr\Log\AbstractLogger;
 use voku\diridea\Action;
 use voku\diridea\Diridea;
@@ -290,7 +290,7 @@ final class DirideaTest extends TempDirTestCase
                 $done[] = $action->description();
             });
             $this->fail('the symlink in the storage should be reported');
-        } catch (UnableToListContents $e) {
+        } catch (FilesystemException $e) {
             $this->assertStringContainsString($this->storage . '/ok--web_public/in', $e->getMessage());
             $this->assertStringContainsString($e->getMessage(), $planError);
         }
@@ -308,7 +308,7 @@ final class DirideaTest extends TempDirTestCase
             try {
                 $diridea->{$method}();
                 $this->fail($method . '() should report the symlink');
-            } catch (UnableToListContents $e) {
+            } catch (FilesystemException $e) {
                 $this->assertStringContainsString('ok--web_public/in', $e->getMessage());
             }
         }
