@@ -32,6 +32,8 @@ class DirValueObject
 
     public const TIMING_UNIT_HOUR = 'h';
 
+    public const TIMING_UNIT_WEEK = 'w';
+
     /**
      * @var null|DirValueObject::TIMING_UNIT_*
      */
@@ -98,10 +100,10 @@ class DirValueObject
         if ($timing_option !== null && $timing_unit === null) {
             throw new \InvalidArgumentException('Invalid timing unit');
         }
-        if ($timing_unit !== null && !in_array($timing_unit, ['d', 'h'])) {
+        if ($timing_unit !== null && !in_array($timing_unit, ['d', 'h', 'w'])) {
             throw new \InvalidArgumentException('Invalid timing unit: ' . $timing_unit);
         }
-        /** @var 'd'|'h'|null $timing_unit */
+        /** @var 'd'|'h'|'w'|null $timing_unit */
         $this->timing_unit = $timing_unit;
 
         $this->encrypt = $encrypt;
@@ -171,7 +173,23 @@ class DirValueObject
             return $this->timing_value * 3600;
         }
 
+        if ($this->timing_unit === self::TIMING_UNIT_WEEK) {
+            return $this->timing_value * 604800;
+        }
+
         throw new \RuntimeException('Invalid timing unit: ' . $this->timing_unit);
+    }
+
+    /**
+     * Is a file with this modification time old enough to be expired / archived?
+     */
+    public function isDue(int $lastModified): bool
+    {
+        $timingValue = $this->timingValueInSeconds();
+
+        return $timingValue !== null
+               &&
+               ($lastModified + $timingValue) <= time();
     }
 
     /**
@@ -182,4 +200,42 @@ class DirValueObject
         return $this->visibility;
     }
 
+    /**
+     * The rule in plain English, one sentence per line.
+     *
+     * @return array<int, string>
+     */
+    public function explain(): array
+    {
+        $lines = [
+            $this->location === self::LOCATION_WEB
+                ? 'linked into the web root'
+                : 'not linked into the web root',
+            $this->visibility === self::VISIBILITY_PUBLIC
+                ? 'files are readable by the owner and the group'
+                : 'files are readable by the owner only',
+        ];
+
+        if ($this->timing_option !== null) {
+            $units = [
+                self::TIMING_UNIT_HOUR => 'hour',
+                self::TIMING_UNIT_DAY  => 'day',
+                self::TIMING_UNIT_WEEK => 'week',
+            ];
+
+            $lines[] = 'files are '
+                       . ($this->timing_option === self::TIMING_OPTION_EXPIRE ? 'deleted ' : 'moved into "archiv/" ')
+                       . $this->timing_value . ' ' . $units[$this->timing_unit ?? self::TIMING_UNIT_DAY]
+                       . ($this->timing_value === 1 ? '' : 's')
+                       . ' after their last change';
+        }
+
+        foreach (['encrypt' => $this->encrypt, 'backup' => $this->backup, 'cache' => $this->cache] as $flag => $enabled) {
+            if ($enabled) {
+                $lines[] = 'marked with "' . $flag . '", this needs your own ' . $flag . ' process';
+            }
+        }
+
+        return $lines;
+    }
 }
