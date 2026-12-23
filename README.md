@@ -258,7 +258,7 @@ class S3BackupProcess implements BackupInterface
     private function target(Filesystem $filesystem, StorageAttributes $listContent): string
     {
         // Every version of a file gets its own backup, so a new version never overwrites the old one.
-        return 'backup/' . $listContent->path() . '.' . $filesystem->lastModified($listContent->path());
+        return 'backup/' . $listContent->path() . '.' . $filesystem->checksum($listContent->path());
     }
 }
 ```
