@@ -4,8 +4,9 @@
         ":preserveSemverRanges"
     ],
     "packageRules": [{
-        "excludePackageNames": [
+        "matchPackageNames": [
             "phpunit/phpunit"
-        ]
+        ],
+        "enabled": false
     }]
 }
