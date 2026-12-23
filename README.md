@@ -68,9 +68,13 @@ backups--backend_private_expire6m
 
 ## Installation
 
+Requires PHP 8.0.2 or newer and Flysystem 3.
+
 ```bash
 composer require voku/diridea
 ```
+
+If you used Diridea before 1.0.0, please read the [changelog](CHANGELOG.md) first: the next run can take directories offline.
 
 ## Usage
 
