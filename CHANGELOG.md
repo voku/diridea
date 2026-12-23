@@ -10,7 +10,8 @@ because rules which were silently ignored before are now applied.
 - **Security:** `backend` directories (and their sub-directories) were symlinked into the public web path. They are not
   linked anymore, and links which were created by older versions are removed on the next run, also if the name is not
   valid anymore (`secrets--backend_private_v2`). If a link can't be removed, the other ones are still removed, and the
-  run stops with an error. Only links with the name of the directory which lead to exactly this directory are removed,
+  run stops with an error. The same applies if there is a symlink in the root directory, which Flysystem refuses to
+  read: the run still stops with an error, but the links to `backend` directories are removed before. Only links with the name of the directory which lead to exactly this directory are removed,
   so please check your web root yourself for links with other names or into a copy of the root directory.
 - **Security, behavior change:** a `web` directory with a `backend` directory in it is not linked into the public web path
   anymore, and an existing link to it is removed, because everything in it was reachable. **Such a directory goes offline

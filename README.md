@@ -45,6 +45,7 @@ uploads--web_public_expire30d
 - The options after the visibility can be used in any order.
 - Sub-directories follow the rule of their parent, until a sub-directory has its own rule: **the nearest name wins**.
 - Don't put a `backend` directory into a `web` directory: it would be reachable through the link of its parent. So Diridea doesn't link such a `web` directory, removes an existing link to it, and tells you which directory to move out. The other rules are still applied.
+- Don't put symlinks into the root directory: Diridea stops with an error there. Before that, it only removes the links to `backend` directories from the web root.
 - Names are strict. A typo doesn't become a guess, it is reported and the rule is not applied:
 
 ```console

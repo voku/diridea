@@ -7,6 +7,7 @@ namespace voku\diridea;
 use League\Flysystem\DirectoryAttributes;
 use League\Flysystem\Filesystem;
 use League\Flysystem\FilesystemAdapter;
+use League\Flysystem\Local\LocalFilesystemAdapter;
 use League\Flysystem\StorageAttributes;
 use League\Flysystem\UnixVisibility\PortableVisibilityConverter;
 use Psr\Log\LoggerInterface;
@@ -40,6 +41,11 @@ final class Diridea
     private bool $scanned = false;
 
     private Filesystem $filesystem;
+
+    /**
+     * Flysystem refuses to list a directory with a symlink in it, but the clean-up of the web root must not depend on that.
+     */
+    private Filesystem $cleanUpFilesystem;
 
     private string $basePath;
 
@@ -145,23 +151,24 @@ final class Diridea
             $this->cacheProcesses = $cacheProcesses;
         }
 
-        $filesystemAdapter = new $filesystemAdapterClass(
-            $path,
-            PortableVisibilityConverter::fromArray(
-                [
-                    'file' => [
-                        'public'  => 0640,
-                        'private' => 0600,
-                    ],
-                    'dir'  => [
-                        'public'  => 0750,
-                        'private' => 0700,
-                    ],
-                ]
-            )
+        $visibilityConverter = PortableVisibilityConverter::fromArray(
+            [
+                'file' => [
+                    'public'  => 0640,
+                    'private' => 0600,
+                ],
+                'dir'  => [
+                    'public'  => 0750,
+                    'private' => 0700,
+                ],
+            ]
         );
 
-        $this->filesystem = new Filesystem($filesystemAdapter);
+        $this->filesystem = new Filesystem(new $filesystemAdapterClass($path, $visibilityConverter));
+
+        $this->cleanUpFilesystem = is_a($filesystemAdapterClass, LocalFilesystemAdapter::class, true)
+            ? new Filesystem(new LocalFilesystemAdapter($path, $visibilityConverter, LOCK_EX, LocalFilesystemAdapter::SKIP_LINKS))
+            : $this->filesystem;
     }
 
     private function log(string $message): void
@@ -176,20 +183,21 @@ final class Diridea
      *
      * @param null|callable(Action): void $onAction <p>Is called after every applied action.</p>
      *
-     * @throws \RuntimeException if "backend" directories are still linked into the web root, nothing else is applied then
+     * @throws \RuntimeException if "backend" directories are still linked into the web root, or if there is a symlink in the
+     *                           root directory: only the links to "backend" directories are removed then
      */
     public function run(?callable $onAction = null): bool
     {
-        $this->scan();
+        $scanError = $this->scanForCleanUpAtLeast();
 
-        foreach ($this->warnings() as $warning) {
-            if ($this->logger !== null) {
+        if ($scanError === null && $this->logger !== null) {
+            foreach ($this->warnings() as $warning) {
                 $this->logger->warning($warning);
             }
         }
 
         $failures = [];
-        foreach ($this->steps() as [$process, $listContent, $action]) {
+        foreach ($scanError === null ? $this->steps() : $this->cleanUpSteps() as [$process, $listContent, $action]) {
             $isCleanUp = $action->type() === Action::TYPE_LOCATION
                          &&
                          $action->directory()->location() === DirValueObject::LOCATION_BACKEND;
@@ -218,6 +226,10 @@ final class Diridea
             }
         }
 
+        if ($scanError !== null) {
+            $failures[] = $scanError;
+        }
+
         $this->throwFailures($failures);
 
         return true;
@@ -230,6 +242,10 @@ final class Diridea
     {
         if ($failures === []) {
             return;
+        }
+
+        if (count($failures) === 1) {
+            throw $failures[0];
         }
 
         $messages = array_map(
@@ -245,18 +261,40 @@ final class Diridea
     /**
      * What would "run()" do right now? This changes nothing.
      *
+     * @throws \RuntimeException if "run()" would stop because of a symlink in the root directory, the message contains
+     *                           the links which are removed before
+     *
      * @return array<int, Action>
      */
     public function plan(): array
     {
-        $this->scan();
+        $scanError = $this->scanForCleanUpAtLeast();
 
         $actions = [];
-        foreach ($this->steps() as [, , $action]) {
+        foreach ($scanError === null ? $this->steps() : $this->cleanUpSteps() as [, , $action]) {
             $actions[] = $action;
         }
 
-        return $actions;
+        if ($scanError === null) {
+            return $actions;
+        }
+
+        if ($actions === []) {
+            throw $scanError;
+        }
+
+        $descriptions = array_map(
+            static function (Action $action): string {
+                return $action->description();
+            },
+            $actions
+        );
+
+        throw new \RuntimeException(
+            $scanError->getMessage() . "\nOnly this is done before the run stops with this error:\n" . implode("\n", $descriptions),
+            0,
+            $scanError
+        );
     }
 
     /**
@@ -458,6 +496,27 @@ final class Diridea
      */
     private function steps(): \Generator
     {
+        yield from $this->cleanUpSteps();
+
+        foreach ($this->dirideaDirectories as $path => $dir) {
+            yield from $this->stepsForContent($dir, $path);
+        }
+
+        $notLinked = $this->linkCollisions() + $this->blockedDirectories();
+        foreach ($this->dirideaDirectories as $path => $dir) {
+            if ($dir->location() === DirValueObject::LOCATION_WEB && !isset($notLinked[$path])) {
+                yield from $this->stepsForLocation($dir, new DirectoryAttributes($path));
+            }
+        }
+    }
+
+    /**
+     * Removes all links which make a "backend" directory reachable.
+     *
+     * @return \Generator<int, array{0: DirideaInterface, 1: StorageAttributes, 2: Action}>
+     */
+    private function cleanUpSteps(): \Generator
+    {
         foreach ($this->backendDirectories() as $path => $dir) {
             yield from $this->stepsForLocation($dir, new DirectoryAttributes($path));
         }
@@ -469,17 +528,6 @@ final class Diridea
                 $backendDir,
                 new DirectoryAttributes($path)
             );
-        }
-
-        foreach ($this->dirideaDirectories as $path => $dir) {
-            yield from $this->stepsForContent($dir, $path);
-        }
-
-        $notLinked = $this->linkCollisions() + $this->blockedDirectories();
-        foreach ($this->dirideaDirectories as $path => $dir) {
-            if ($dir->location() === DirValueObject::LOCATION_WEB && !isset($notLinked[$path])) {
-                yield from $this->stepsForLocation($dir, new DirectoryAttributes($path));
-            }
         }
     }
 
@@ -500,7 +548,7 @@ final class Diridea
             return;
         }
 
-        foreach ($this->listSorted($listContent->path()) as $subContent) {
+        foreach ($this->listSorted($this->cleanUpFilesystem, $listContent->path()) as $subContent) {
             if (
                 !isset($this->dirideaDirectories[$subContent->path()])
                 &&
@@ -518,7 +566,7 @@ final class Diridea
     {
         $subDirectories = [];
 
-        foreach ($this->listSorted($path) as $listContent) {
+        foreach ($this->listSorted($this->filesystem, $path) as $listContent) {
             // Nested rule: the nearest directory name wins.
             if (isset($this->dirideaDirectories[$listContent->path()])) {
                 continue;
@@ -585,9 +633,9 @@ final class Diridea
     /**
      * @return array<int, StorageAttributes>
      */
-    private function listSorted(string $path): array
+    private function listSorted(Filesystem $filesystem, string $path): array
     {
-        $listContents = $this->filesystem->listContents($path)->toArray();
+        $listContents = $filesystem->listContents($path)->toArray();
         usort(
             $listContents,
             static function (StorageAttributes $a, StorageAttributes $b): int {
@@ -601,17 +649,40 @@ final class Diridea
     private function scanOnce(): void
     {
         if (!$this->scanned) {
-            $this->scan();
+            $this->scan($this->filesystem);
         }
     }
 
-    private function scan(): void
+    /**
+     * @return null|\Exception <p>The reason, if the scan is not complete and only the clean-up is possible.</p>
+     */
+    private function scanForCleanUpAtLeast(): ?\Exception
     {
+        try {
+            $this->scan($this->filesystem);
+
+            return null;
+        } catch (\Exception $e) {
+            try {
+                $this->scan($this->cleanUpFilesystem);
+            } catch (\Exception $ignored) {
+                throw $e;
+            }
+
+            $this->scanned = false;
+
+            return $e;
+        }
+    }
+
+    private function scan(Filesystem $filesystem): void
+    {
+        $this->scanned = false;
         $this->dirideaDirectories = [];
         $this->invalidDirectories = [];
         $this->invalidBackendDirectories = [];
 
-        foreach ($this->filesystem->listContents('.', true) as $listContent) {
+        foreach ($filesystem->listContents('.', true) as $listContent) {
             if (!$listContent->isDir()) {
                 continue;
             }

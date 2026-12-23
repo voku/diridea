@@ -6,6 +6,7 @@ use League\Flysystem\DirectoryAttributes;
 use League\Flysystem\Filesystem;
 use League\Flysystem\Local\LocalFilesystemAdapter;
 use League\Flysystem\StorageAttributes;
+use League\Flysystem\UnableToListContents;
 use Psr\Log\AbstractLogger;
 use voku\diridea\Action;
 use voku\diridea\Diridea;
@@ -179,17 +180,7 @@ final class DirideaTest extends TempDirTestCase
         }
         $this->dir('uploads--web_public');
 
-        $location = new class($this->web) extends LocationDefault {
-            public function process(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): void
-            {
-                if ($options->prefix() !== 'c' && $options->location() === DirValueObject::LOCATION_BACKEND) {
-                    throw new \RuntimeException('Could not remove symlink: ' . $listContent->path());
-                }
-
-                parent::process($filesystem, $options, $listContent);
-            }
-        };
-        $diridea = new Diridea(LocalFilesystemAdapter::class, $this->storage, null, null, [$location]);
+        $diridea = new Diridea(LocalFilesystemAdapter::class, $this->storage, null, null, [$this->locationThatFailsFor('a', 'b')]);
 
         $done = [];
         try {
@@ -278,6 +269,113 @@ final class DirideaTest extends TempDirTestCase
         $this->assertCount(6, preg_grep('/^remove symlink/', $done) ?: []);
         $this->assertSame(['other', 'pics'], $this->webLinks(), 'a link to a directory without a rule is not from Diridea');
         $this->assertSame([], $this->descriptions($this->diridea()->plan()));
+    }
+
+    public function testSymlinkInTheStorageDoesNotKeepLeakedLinks(): void
+    {
+        $this->storageWithSymlinkAndLeakedLinks();
+        $diridea = $this->diridea();
+
+        $planError = '';
+        try {
+            $diridea->plan();
+        } catch (\RuntimeException $e) {
+            $planError = $e->getMessage();
+        }
+        $this->assertCount(5, $this->webLinks(), 'the plan changes nothing');
+
+        $done = [];
+        try {
+            $diridea->run(static function (Action $action) use (&$done): void {
+                $done[] = $action->description();
+            });
+            $this->fail('the symlink in the storage should be reported');
+        } catch (UnableToListContents $e) {
+            $this->assertStringContainsString($this->storage . '/ok--web_public/in', $e->getMessage());
+            $this->assertStringContainsString($e->getMessage(), $planError);
+        }
+
+        $this->assertSame(['ok--web_public'], $this->webLinks());
+        $this->assertCount(4, $done);
+        foreach ($done as $description) {
+            $this->assertStringContainsString($description, $planError, 'the plan contains the clean-up');
+        }
+        $this->assertSame('644', $this->mode('a--backend_private/sub/password.txt'), 'nothing else is applied');
+        $this->assertFileExists($this->storage . '/old--backend_private_expire1d/a.txt');
+
+        // A second run has nothing to clean up, but it still reports the symlink.
+        foreach (['plan', 'run', 'listDirectories', 'warnings'] as $method) {
+            try {
+                $diridea->{$method}();
+                $this->fail($method . '() should report the symlink');
+            } catch (UnableToListContents $e) {
+                $this->assertStringContainsString('ok--web_public/in', $e->getMessage());
+            }
+        }
+
+        unlink($this->storage . '/ok--web_public/in');
+        $diridea->run();
+        $this->assertSame('600', $this->mode('a--backend_private/sub/password.txt'));
+        $this->assertSame(['new--web_public', 'ok--web_public'], $this->webLinks());
+    }
+
+    public function testSymlinkInTheStorageAndLinkThatCanNotBeRemovedAreBothReported(): void
+    {
+        $this->storageWithSymlinkAndLeakedLinks();
+        $diridea = new Diridea(LocalFilesystemAdapter::class, $this->storage, null, null, [$this->locationThatFailsFor('a')]);
+
+        try {
+            $diridea->run();
+            $this->fail('both problems should be reported');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Could not remove symlink: a--backend_private', $e->getMessage());
+            $this->assertStringContainsString($this->storage . '/ok--web_public/in', $e->getMessage());
+        }
+
+        $this->assertSame(['a--backend_private', 'ok--web_public', 'sub'], $this->webLinks());
+    }
+
+    private function storageWithSymlinkAndLeakedLinks(): void
+    {
+        $this->file('a--backend_private/sub/password.txt');
+        $this->file('old--backend_private_expire1d/a.txt', 99 * self::DAY);
+        $this->file('up--web_public/z--backend_private/password.txt');
+        $this->file('ok--web_public/a.txt');
+        $this->dir('new--web_public');
+        symlink(__FILE__, $this->storage . '/ok--web_public/in');
+
+        foreach (['a--backend_private', 'a--backend_private/sub', 'old--backend_private_expire1d', 'up--web_public', 'ok--web_public'] as $path) {
+            symlink($this->storage . '/' . $path, $this->web . '/' . basename($path));
+        }
+    }
+
+    private function locationThatFailsFor(string ...$prefixes): LocationDefault
+    {
+        return new class($this->web, $prefixes) extends LocationDefault {
+            /**
+             * @var array<int, string>
+             */
+            private array $prefixes;
+
+            /**
+             * @param array<int, string> $prefixes
+             */
+            public function __construct(string $publicWebPath, array $prefixes)
+            {
+                parent::__construct($publicWebPath);
+
+                $this->prefixes = $prefixes;
+            }
+
+            public function process(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): void
+            {
+                if (in_array($options->prefix(), $this->prefixes, true)) {
+                    throw new \RuntimeException('Could not remove symlink: ' . $listContent->path());
+                }
+
+                parent::process($filesystem, $options, $listContent);
+            }
+        };
     }
 
     public function testForeignLinkWithTheNameOfABackendDirectoryIsKept(): void
