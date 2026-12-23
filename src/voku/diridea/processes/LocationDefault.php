@@ -67,7 +67,11 @@ class LocationDefault implements LocationInterface, DescribableInterface
             return 'remove symlink: ' . $this->link($listContent);
         }
 
-        return 'symlink: ' . $this->target($options, $listContent) . ' to ' . $this->link($listContent);
+        $link = $this->link($listContent);
+        $isBlocked = !is_link($link) && file_exists($link);
+
+        return 'symlink: ' . $this->target($options, $listContent) . ' to ' . $link
+               . ($isBlocked ? ' (NOT possible, there already exists something else)' : '');
     }
 
     private function link(StorageAttributes $listContent): string

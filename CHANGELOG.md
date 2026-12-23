@@ -8,7 +8,9 @@ because rules which were silently ignored before are now applied.
 #### Fixed
 
 - **Security:** `backend` directories (and their sub-directories) were symlinked into the public web path. They are not
-  linked anymore, and links which were created by older versions are removed on the next run.
+  linked anymore, and links which were created by older versions are removed on the next run, also if the name is not
+  valid anymore (`secrets--backend_private_v2`).
+- `web` directories are linked last, when the permissions of the files are already set.
 - `_encrypt` was never detected, and neither was a `_backup` / `_cache` after it. If you already have a custom encrypt
   process: it will now be called, so make sure that it does not encrypt files twice (see the example in the README).
 - Nested rules (`articles--backend_private/supplier--web_public_archive30d`) used the rule of the parent directory.
@@ -19,7 +21,8 @@ because rules which were silently ignored before are now applied.
 - The root path works without a trailing slash and as a relative path.
 - The link of a directory was only created by the first `Diridea` instance per PHP process.
 - `public` directories were set to `0740`, so the group could not enter them. It is `0750` now.
-- `expire` now also deletes sub-directories which are empty and old enough, this was planned but never reached.
+- `expire` now also deletes sub-directories which are empty and old enough, this was planned but never reached. It is not
+  recursive, so a file that is added at the same moment is safe.
 - The PSR-3 logger now gets every action, not only the path.
 
 #### Changed

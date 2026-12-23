@@ -32,6 +32,11 @@ final class Diridea
      */
     private array $invalidDirectories = [];
 
+    /**
+     * @var array<string, DirValueObject>
+     */
+    private array $invalidBackendDirectories = [];
+
     private bool $scanned = false;
 
     private Filesystem $filesystem;
@@ -250,7 +255,7 @@ final class Diridea
             $warnings[] = $path . ': ignored, ' . $reason;
         }
 
-        $webNames = [];
+        $linkCollisions = $this->linkCollisions();
         foreach ($this->dirideaDirectories as $path => $dir) {
             if ($dir->isEncryptDir() && ($this->encryptProcesses ?? []) === []) {
                 $warnings[] = $path . ': files are NOT encrypted, there is no encrypt process';
@@ -264,13 +269,13 @@ final class Diridea
                 $warnings[] = $path . ': files are NOT cached, there is no cache process';
             }
 
-            if ($dir->location() === DirValueObject::LOCATION_WEB) {
-                $name = basename($path);
-                if (isset($webNames[$name])) {
-                    $warnings[] = $path . ': can\'t be linked into the web root, "' . $webNames[$name] . '" has the same name';
-                } else {
-                    $webNames[$name] = $path;
-                }
+            if (isset($linkCollisions[$path])) {
+                $warnings[] = $path . ': can\'t be linked into the web root, "' . $linkCollisions[$path] . '" has the same name';
+            }
+
+            $webParent = $dir->location() === DirValueObject::LOCATION_BACKEND ? $this->webParent($path) : null;
+            if ($webParent !== null) {
+                $warnings[] = $path . ': is reachable from the web root, because it is inside of "' . $webParent . '"';
             }
         }
 
@@ -278,22 +283,106 @@ final class Diridea
     }
 
     /**
+     * The link name in the web root is only the name of the directory, so the first directory wins.
+     *
+     * @return array<string, string> <p>path => path of the directory that is linked instead</p>
+     */
+    private function linkCollisions(): array
+    {
+        $names = [];
+        $collisions = [];
+
+        foreach ($this->dirideaDirectories as $path => $dir) {
+            if ($dir->location() !== DirValueObject::LOCATION_WEB) {
+                continue;
+            }
+
+            $name = basename($path);
+            if (isset($names[$name])) {
+                $collisions[$path] = $names[$name];
+            } else {
+                $names[$name] = $path;
+            }
+        }
+
+        return $collisions;
+    }
+
+    /**
+     * The link of a "web" directory makes everything in it reachable.
+     */
+    private function webParent(string $path): ?string
+    {
+        while (($path = dirname($path)) !== '.') {
+            if (
+                isset($this->dirideaDirectories[$path])
+                &&
+                $this->dirideaDirectories[$path]->location() === DirValueObject::LOCATION_WEB
+            ) {
+                return $path;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * The steps are generated lazily: every "isApplicable()" sees the result of the steps before.
+     *
+     * The order matters: "backend" directories leave the web root before anything else can fail,
+     * and "web" directories are linked last, when their files already have the right permissions.
      *
      * @return \Generator<int, array{0: DirideaInterface, 1: StorageAttributes, 2: Action}>
      */
     private function steps(): \Generator
     {
-        foreach ($this->dirideaDirectories as $path => $dir) {
-            // The location is about the directory itself, everything else is about the content.
-            yield from $this->stepsForProcesses(
-                Action::TYPE_LOCATION,
-                $this->locationProcesses,
-                $dir,
-                new DirectoryAttributes($path)
-            );
+        foreach ($this->invalidBackendDirectories as $path => $dir) {
+            yield from $this->stepsForLocation($dir, new DirectoryAttributes($path));
+        }
 
+        foreach ($this->dirideaDirectories as $path => $dir) {
+            if ($dir->location() === DirValueObject::LOCATION_BACKEND) {
+                yield from $this->stepsForLocation($dir, new DirectoryAttributes($path));
+            }
+        }
+
+        foreach ($this->dirideaDirectories as $path => $dir) {
             yield from $this->stepsForContent($dir, $path);
+        }
+
+        $linkCollisions = $this->linkCollisions();
+        foreach ($this->dirideaDirectories as $path => $dir) {
+            if ($dir->location() === DirValueObject::LOCATION_WEB && !isset($linkCollisions[$path])) {
+                yield from $this->stepsForLocation($dir, new DirectoryAttributes($path));
+            }
+        }
+    }
+
+    /**
+     * The location is about the directory itself + the content.
+     *
+     * @return \Generator<int, array{0: DirideaInterface, 1: StorageAttributes, 2: Action}>
+     */
+    private function stepsForLocation(DirValueObject $dir, StorageAttributes $listContent): \Generator
+    {
+        if (($this->locationProcesses ?? []) === []) {
+            return;
+        }
+
+        yield from $this->stepsForProcesses(Action::TYPE_LOCATION, $this->locationProcesses, $dir, $listContent);
+
+        if (!$listContent->isDir()) {
+            return;
+        }
+
+        foreach ($this->listSorted($listContent->path()) as $subContent) {
+            if (
+                !isset($this->dirideaDirectories[$subContent->path()])
+                &&
+                !isset($this->invalidBackendDirectories[$subContent->path()])
+            ) {
+                yield from $this->stepsForLocation($dir, $subContent);
+            }
         }
     }
 
@@ -311,7 +400,6 @@ final class Diridea
             }
 
             yield from $this->stepsForProcesses(Action::TYPE_VISIBILITY, $this->visibilityProcesses, $dir, $listContent);
-            yield from $this->stepsForProcesses(Action::TYPE_LOCATION, $this->locationProcesses, $dir, $listContent);
 
             if ($dir->isEncryptDir()) {
                 yield from $this->stepsForProcesses(Action::TYPE_ENCRYPT, $this->encryptProcesses, $dir, $listContent);
@@ -396,6 +484,7 @@ final class Diridea
     {
         $this->dirideaDirectories = [];
         $this->invalidDirectories = [];
+        $this->invalidBackendDirectories = [];
 
         foreach ($this->filesystem->listContents('.', true) as $listContent) {
             if (!$listContent->isDir()) {
@@ -411,11 +500,17 @@ final class Diridea
                 }
             } catch (InvalidDirNameException $e) {
                 $this->invalidDirectories[$path] = $e->getMessage();
+
+                $dir = DirNameParser::parseInvalidBackend($path, $this->basePath);
+                if ($dir !== null) {
+                    $this->invalidBackendDirectories[$path] = $dir;
+                }
             }
         }
 
         ksort($this->dirideaDirectories, SORT_STRING);
         ksort($this->invalidDirectories, SORT_STRING);
+        ksort($this->invalidBackendDirectories, SORT_STRING);
 
         $this->scanned = true;
     }

@@ -34,7 +34,7 @@ final class DirValueObjectTest extends TestCase
 
         $this->assertSame(
             [
-                'not reachable from the web root',
+                'not linked into the web root',
                 'files are readable by the owner only',
                 'files are moved into "archiv/" 1 week after their last change',
                 'marked with "encrypt", this needs your own encrypt process',

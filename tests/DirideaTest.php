@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use League\Flysystem\DirectoryAttributes;
 use League\Flysystem\Filesystem;
 use League\Flysystem\Local\LocalFilesystemAdapter;
 use League\Flysystem\StorageAttributes;
@@ -9,8 +10,10 @@ use Psr\Log\AbstractLogger;
 use voku\diridea\Action;
 use voku\diridea\Diridea;
 use voku\diridea\DirideaFactory;
+use voku\diridea\DirNameParser;
 use voku\diridea\DirValueObject;
 use voku\diridea\processes\EncryptInterface;
+use voku\diridea\processes\ExpireDefault;
 
 /**
  * @internal
@@ -41,10 +44,10 @@ final class DirideaTest extends TempDirTestCase
         $this->file('img--backend_private_archive1d/old.png', 2 * self::DAY);
 
         $this->expectOutputString(
-            'symlink: ' . $this->storage . '/download--web_public_expire1d to ' . $this->web . "/download--web_public_expire1d\n"
-            . "delete: download--web_public_expire1d/old.zip\n"
+            "delete: download--web_public_expire1d/old.zip\n"
             . "visibility: img--backend_private_archive1d/old.png to private\n"
             . "move: img--backend_private_archive1d/old.png into img--backend_private_archive1d/archiv/old.png\n"
+            . 'symlink: ' . $this->storage . '/download--web_public_expire1d to ' . $this->web . "/download--web_public_expire1d\n"
         );
 
         $this->assertTrue(DirideaFactory::createDebug($this->storage . '/', $this->web . '/')->run());
@@ -106,6 +109,65 @@ final class DirideaTest extends TempDirTestCase
 
         $this->assertSame(['other'], $this->webLinks());
         $this->assertFileExists($this->storage . '/secrets--backend_private/sub/password.txt');
+    }
+
+    /**
+     * The old version accepted (and linked) names which are invalid now.
+     */
+    public function testLeakedBackendLinksOfInvalidNamesAreRemoved(): void
+    {
+        $this->file('secrets--backend_private_v2/sub/password.txt');
+        $this->file('secrets--backend_private_v2/img--web_public/cat.png');
+        $this->file('uploads--web_public_expire30days/a.txt', 99 * self::DAY);
+        foreach (['secrets--backend_private_v2', 'secrets--backend_private_v2/sub', 'uploads--web_public_expire30days'] as $path) {
+            symlink($this->storage . '/' . $path, $this->web . '/' . basename($path));
+        }
+
+        $planned = $this->descriptions($this->diridea()->plan());
+        $this->assertCount(3, $planned);
+        $this->diridea()->run();
+
+        $this->assertSame(['img--web_public', 'uploads--web_public_expire30days'], $this->webLinks());
+        $this->assertFileExists($this->storage . '/uploads--web_public_expire30days/a.txt', 'an invalid rule is not applied');
+        $this->assertSame('644', $this->mode('secrets--backend_private_v2/sub/password.txt'), 'an invalid rule is not applied');
+        $this->assertSame([], $this->descriptions($this->diridea()->plan()));
+    }
+
+    public function testPermissionsAreSetBeforeADirectoryIsLinked(): void
+    {
+        $this->file('a--web_private/a.txt');
+        $this->file('b--backend_private/b.txt');
+        symlink($this->storage . '/b--backend_private', $this->web . '/b--backend_private');
+
+        $this->assertSame(
+            ['location', 'visibility', 'visibility', 'location'],
+            array_map(
+                static function (Action $action): string {
+                    return $action->type();
+                },
+                $this->diridea()->plan()
+            )
+        );
+    }
+
+    public function testBlockedLinkDoesNotKeepLeakedLinks(): void
+    {
+        $this->dir('a--web_public');
+        mkdir($this->web . '/a--web_public');
+        $this->file('z--backend_private/password.txt');
+        symlink($this->storage . '/z--backend_private', $this->web . '/z--backend_private');
+
+        $this->assertStringContainsString('already exists', $this->descriptions($this->diridea()->plan())[2]);
+
+        try {
+            $this->diridea()->run();
+            $this->fail('the link should be blocked');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Could not create symlink', $e->getMessage());
+        }
+
+        $this->assertSame(['a--web_public'], $this->webLinks());
+        $this->assertSame('600', $this->mode('z--backend_private/password.txt'));
     }
 
     public function testForeignLinkWithTheNameOfABackendDirectoryIsKept(): void
@@ -180,6 +242,22 @@ final class DirideaTest extends TempDirTestCase
         $this->assertFileExists($dir . '/keep--backend_private/old.txt', 'the nested rule has no expiration');
     }
 
+    public function testExpireNeverDeletesAFileThatWasJustAdded(): void
+    {
+        $this->dir('tmp--backend_private_expire1d/sub', 2 * self::DAY);
+        $rule = DirNameParser::parse('tmp--backend_private_expire1d', $this->storage);
+        $this->assertNotNull($rule);
+        $filesystem = new Filesystem(new LocalFilesystemAdapter($this->storage));
+        $sub = new DirectoryAttributes('tmp--backend_private_expire1d/sub', null, time() - 2 * self::DAY);
+
+        $process = new ExpireDefault();
+        $this->assertTrue($process->isApplicable($filesystem, $rule, $sub));
+        $this->file('tmp--backend_private_expire1d/sub/fresh.txt');
+        $process->process($filesystem, $rule, $sub);
+
+        $this->assertFileExists($this->storage . '/tmp--backend_private_expire1d/sub/fresh.txt');
+    }
+
     public function testExpireKeepsTheRuleDirectoryItself(): void
     {
         $this->dir('tmp--backend_private_expire1d', 9 * self::DAY);
@@ -221,6 +299,29 @@ final class DirideaTest extends TempDirTestCase
         $this->assertStringEqualsFile($dir . '/archiv/app.1.log', 'february');
         $this->assertStringEqualsFile($dir . '/archiv/app.2.log', 'march');
         $this->assertStringEqualsFile($dir . '/archiv/README.2', 'march');
+    }
+
+    public function testArchiveTargetsAreFreeAndPlanned(): void
+    {
+        $dir = 'logs--backend_private_archive1d';
+        $this->file($dir . '/archiv/app.log', 0, 'january');
+        $this->file($dir . '/app.log', 2 * self::DAY, 'march');
+        $this->file($dir . '/app.1.log', 2 * self::DAY, 'february');
+        $this->file($dir . '/archiv/error.log');
+        $this->dir($dir . '/archiv/error.1.log');
+        $this->file($dir . '/error.log', 2 * self::DAY, 'error');
+
+        $planned = $this->descriptions($this->diridea()->plan());
+        $done = [];
+        $this->diridea()->run(static function (Action $action) use (&$done): void {
+            $done[] = $action;
+        });
+
+        $this->assertSame($planned, $this->descriptions($done));
+        $this->assertStringEqualsFile($this->storage . '/' . $dir . '/archiv/app.log', 'january');
+        $this->assertStringEqualsFile($this->storage . '/' . $dir . '/archiv/app.1.log', 'february');
+        $this->assertStringEqualsFile($this->storage . '/' . $dir . '/archiv/app.2.log', 'march');
+        $this->assertStringEqualsFile($this->storage . '/' . $dir . '/archiv/error.2.log', 'error');
     }
 
     public function testCustomProcessAndLogger(): void
@@ -267,10 +368,13 @@ final class DirideaTest extends TempDirTestCase
         $this->dir('b--backend_private_encrypt_backup_cache');
         $this->dir('c--backend_private/img--web_public');
         $this->dir('d--backend_private/img--web_public');
+        $this->dir('e--web_public/sub/secret--backend_private');
 
         $logger = $this->logger();
         $diridea = DirideaFactory::create($this->storage, $this->web, null, $logger);
+        $this->assertCount(2, $diridea->plan(), 'only one link per name');
         $diridea->run();
+        $this->assertSame([], $diridea->plan());
 
         $expected = [
             'a--web_publik: ignored, unknown visibility "publik", did you mean "public"?',
@@ -278,6 +382,7 @@ final class DirideaTest extends TempDirTestCase
             'b--backend_private_encrypt_backup_cache: files are NOT backed up, there is no backup process',
             'b--backend_private_encrypt_backup_cache: files are NOT cached, there is no cache process',
             'd--backend_private/img--web_public: can\'t be linked into the web root, "c--backend_private/img--web_public" has the same name',
+            'e--web_public/sub/secret--backend_private: is reachable from the web root, because it is inside of "e--web_public"',
         ];
         $this->assertSame($expected, $diridea->warnings());
         foreach ($expected as $message) {
@@ -292,6 +397,8 @@ final class DirideaTest extends TempDirTestCase
                 'c--backend_private/img--web_public',
                 'd--backend_private',
                 'd--backend_private/img--web_public',
+                'e--web_public',
+                'e--web_public/sub/secret--backend_private',
             ],
             array_keys($diridea->listDirectories())
         );

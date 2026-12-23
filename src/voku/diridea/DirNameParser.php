@@ -100,6 +100,31 @@ final class DirNameParser
     }
 
     /**
+     * An invalid rule is not applied, with one exception: "backend" directories don't belong into the web root.
+     * Older versions accepted (and linked) e.g. "secrets--backend_private_v2".
+     */
+    public static function parseInvalidBackend(string $path, string $basePath = ''): ?DirValueObject
+    {
+        if (preg_match('/^(.*?)--backend_(public|private)/', basename($path), $matches) !== 1) {
+            return null;
+        }
+
+        return new DirValueObject(
+            $path,
+            $basePath,
+            $matches[1],
+            DirValueObject::LOCATION_BACKEND,
+            $matches[2],
+            null,
+            null,
+            null,
+            false,
+            false,
+            false
+        );
+    }
+
+    /**
      * A typo in a rule means that e.g. files are never deleted, so we need to tell apart
      * "this is not a rule" (foo--bar) and "this is a broken rule" (foo--web_publik_expire1d).
      *

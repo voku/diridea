@@ -65,13 +65,11 @@ TXT;
      */
     public function run(array $arguments): int
     {
-        if (array_intersect(['help', '--help', '-h'], $arguments) !== []) {
-            $this->out(self::USAGE);
-
-            return self::EXIT_OK;
-        }
-
         $command = array_shift($arguments) ?? '';
+
+        if (in_array($command, ['help', '--help', '-h'], true)) {
+            return $this->help();
+        }
 
         try {
             if (!isset(self::COMMAND_OPTIONS[$command])) {
@@ -79,6 +77,10 @@ TXT;
             }
 
             [$options, $names] = $this->parseArguments($arguments, self::COMMAND_OPTIONS[$command]);
+
+            if (isset($options['help'])) {
+                return $this->help();
+            }
 
             if ($command === 'explain') {
                 if ($names === []) {
@@ -109,6 +111,13 @@ TXT;
 
             return self::EXIT_ERROR;
         }
+    }
+
+    private function help(): int
+    {
+        $this->out(self::USAGE);
+
+        return self::EXIT_OK;
     }
 
     /**
@@ -177,7 +186,7 @@ TXT;
             . ($dryRun ? ' planned, nothing was changed' : ' done') . "\n"
         );
 
-        return self::EXIT_OK;
+        return $diridea->invalidDirectories() === [] ? self::EXIT_OK : self::EXIT_ERROR;
     }
 
     /**
@@ -193,6 +202,10 @@ TXT;
 
         while ($arguments !== []) {
             $argument = array_shift($arguments);
+
+            if ($argument === '--help' || $argument === '-h') {
+                return [['help' => '1'], []];
+            }
 
             // "--web_public" is a valid directory name (with an empty prefix), so only known commands have options.
             if ($allowedOptions === [] || strpos($argument, '--') !== 0) {

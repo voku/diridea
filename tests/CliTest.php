@@ -59,6 +59,42 @@ final class CliTest extends TempDirTestCase
         $this->assertFileDoesNotExist($file);
     }
 
+    public function testRunReportsInvalidNames(): void
+    {
+        $this->dir('tmp--backend_privat');
+        $this->file('ok--backend_private_expire1d/old.txt', 2 * self::DAY);
+        $arguments = ['run', '--path=' . $this->storage, '--web-path=' . $this->web];
+
+        [$exitCode, , $stderr] = $this->cli(...array_merge($arguments, ['--dry-run']));
+        $this->assertSame(Cli::EXIT_ERROR, $exitCode);
+        $this->assertStringContainsString('tmp--backend_privat: ignored', $stderr);
+
+        [$exitCode] = $this->cli(...$arguments);
+        $this->assertSame(Cli::EXIT_ERROR, $exitCode);
+        $this->assertFileDoesNotExist($this->storage . '/ok--backend_private_expire1d/old.txt', 'the valid rules are applied');
+    }
+
+    public function testHelp(): void
+    {
+        foreach ([['help'], ['-h'], ['--help'], ['list', '--help'], ['run', '--path=x', '-h'], ['explain', '--help']] as $arguments) {
+            [$exitCode, $stdout] = $this->cli(...$arguments);
+            $this->assertSame(Cli::EXIT_OK, $exitCode);
+            $this->assertStringContainsString('Usage:', $stdout);
+        }
+
+        // ... but not as a value
+        $this->assertStringContainsString("help\n  - an ordinary directory", $this->cli('explain', 'help')[1]);
+        $this->dir('help/a--web_public');
+        $cwd = (string) getcwd();
+        chdir($this->storage);
+
+        try {
+            $this->assertStringContainsString('a--web_public', $this->cli('list', '--path', 'help')[1]);
+        } finally {
+            chdir($cwd);
+        }
+    }
+
     public function testRunReportsFailures(): void
     {
         $this->dir('uploads--web_public');

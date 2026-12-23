@@ -44,6 +44,7 @@ uploads--web_public_expire30d
 
 - The options after the visibility can be used in any order.
 - Sub-directories follow the rule of their parent, until a sub-directory has its own rule: **the nearest name wins**.
+- Don't put a `backend` directory into a `web` directory: it is still reachable through the link of its parent. Diridea can't prevent that, but it warns you.
 - Names are strict. A typo doesn't become a guess, it is reported and the rule is not applied:
 
 ```console
@@ -83,7 +84,7 @@ vendor/bin/diridea list --path=storage
 # Look before you leap: show what would happen, without changing anything
 vendor/bin/diridea run --path=storage --web-path=public/web --dry-run
 
-# Do it
+# Do it (exit code 1 for failures and invalid names, the valid rules are applied anyway)
 vendor/bin/diridea run --path=storage --web-path=public/web
 ```
 
@@ -93,8 +94,8 @@ The dry-run prints exactly what the real run will do:
 $ vendor/bin/diridea run --path=/app/storage --web-path=/app/web --dry-run
 visibility: contracts--backend_private_encrypt/c.pdf to private
 move: logs--backend_private_archive1w/app.log into logs--backend_private_archive1w/archiv/app.log
-symlink: /app/storage/uploads--web_public_expire1d to /app/web/uploads--web_public_expire1d
 delete: uploads--web_public_expire1d/old.png
+symlink: /app/storage/uploads--web_public_expire1d to /app/web/uploads--web_public_expire1d
 Warning: contracts--backend_private_encrypt: files are NOT encrypted, there is no encrypt process
 3 rule(s), 4 action(s) planned, nothing was changed
 ```
@@ -245,19 +246,19 @@ class S3BackupProcess implements BackupInterface
 
     public function isApplicable(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): bool
     {
-        $path = $listContent->path();
-
-        return $listContent->isFile()
-               && (
-                   !$this->s3->fileExists('backup/' . $path)
-                   || $this->s3->lastModified('backup/' . $path) < $filesystem->lastModified($path)
-               );
+        return $listContent->isFile() && !$this->s3->fileExists($this->target($filesystem, $listContent));
     }
 
     public function process(Filesystem $filesystem, DirValueObject $options, StorageAttributes $listContent): void
     {
         $stream = $filesystem->readStream($listContent->path());
-        $this->s3->writeStream('backup/' . $listContent->path(), $stream);
+        $this->s3->writeStream($this->target($filesystem, $listContent), $stream);
+    }
+
+    private function target(Filesystem $filesystem, StorageAttributes $listContent): string
+    {
+        // Every version of a file gets its own backup, so a new version never overwrites the old one.
+        return 'backup/' . $listContent->path() . '.' . $filesystem->lastModified($listContent->path());
     }
 }
 ```

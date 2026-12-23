@@ -53,16 +53,24 @@ class ArchiveDefault implements ArchiveInterface, DescribableInterface
      */
     private function target(Filesystem $filesystem, string $path): string
     {
-        $directory = dirname($path) . '/' . self::ARCHIVE_DIRECTORY . '/';
-        $target = $directory . basename($path);
+        $directory = dirname($path) . '/';
+        $archive = $directory . self::ARCHIVE_DIRECTORY . '/';
+        $name = basename($path);
+
+        if (!$filesystem->has($archive . $name)) {
+            return $archive . $name;
+        }
 
         $extension = pathinfo($path, PATHINFO_EXTENSION);
         $extension = $extension === '' ? '' : '.' . $extension;
 
-        for ($i = 1; $filesystem->fileExists($target); ++$i) {
-            $target = $directory . basename($path, $extension) . '.' . $i . $extension;
-        }
+        $i = 0;
+        do {
+            ++$i;
+            $name = basename($path, $extension) . '.' . $i . $extension;
+            // A file next to it with this name will need the same place in the archive, maybe already in this run.
+        } while ($filesystem->has($archive . $name) || $filesystem->has($directory . $name));
 
-        return $target;
+        return $archive . $name;
     }
 }

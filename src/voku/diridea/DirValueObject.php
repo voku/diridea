@@ -210,7 +210,7 @@ class DirValueObject
         $lines = [
             $this->location === self::LOCATION_WEB
                 ? 'linked into the web root'
-                : 'not reachable from the web root',
+                : 'not linked into the web root',
             $this->visibility === self::VISIBILITY_PUBLIC
                 ? 'files are readable by the owner and the group'
                 : 'files are readable by the owner only',

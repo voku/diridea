@@ -19,8 +19,12 @@ abstract class TempDirTestCase extends TestCase
 
     private string $root;
 
+    private int $umask;
+
     protected function setUp(): void
     {
+        $this->umask = umask(0022); // the tests check permissions
+
         $this->root = (string) realpath(sys_get_temp_dir()) . '/diridea_' . bin2hex(random_bytes(6));
         $this->storage = $this->root . '/storage';
         $this->web = $this->root . '/web';
@@ -32,6 +36,8 @@ abstract class TempDirTestCase extends TestCase
     protected function tearDown(): void
     {
         $this->remove($this->root);
+
+        umask($this->umask);
     }
 
     protected function file(string $path, int $age = 0, string $content = 'content'): void
