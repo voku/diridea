@@ -44,7 +44,7 @@ uploads--web_public_expire30d
 
 - The options after the visibility can be used in any order.
 - Sub-directories follow the rule of their parent, until a sub-directory has its own rule: **the nearest name wins**.
-- Don't put a `backend` directory into a `web` directory: it is still reachable through the link of its parent. Diridea can't prevent that, but it warns you.
+- Don't put a `backend` directory into a `web` directory: it would be reachable through the link of its parent. So Diridea doesn't link such a `web` directory, removes an existing link to it, and tells you which directory to move out. The other rules are still applied.
 - Names are strict. A typo doesn't become a guess, it is reported and the rule is not applied:
 
 ```console
@@ -78,13 +78,13 @@ composer require voku/diridea
 # What does a name mean? (exit code 1 for invalid names)
 vendor/bin/diridea explain uploads--web_public_expire30d
 
-# Show all rules + mistakes in the names (exit code 1 for invalid names, e.g. for your CI)
+# Show all rules + mistakes (exit code 1 for invalid names and blocked "web" directories, e.g. for your CI)
 vendor/bin/diridea list --path=storage
 
 # Look before you leap: show what would happen, without changing anything
 vendor/bin/diridea run --path=storage --web-path=public/web --dry-run
 
-# Do it (exit code 1 for failures and invalid names, the valid rules are applied anyway)
+# Do it (exit code 1 for failures, invalid names and blocked "web" directories, the valid rules are applied anyway)
 vendor/bin/diridea run --path=storage --web-path=public/web
 ```
 
@@ -121,6 +121,7 @@ foreach ($diridea->plan() as $action) { // changes nothing
 
 $diridea->listDirectories();    // all directories with a rule
 $diridea->invalidDirectories(); // all directories with a mistake in the name
+$diridea->blockedDirectories(); // all "web" directories which are not linked, because there is a "backend" directory in it
 $diridea->warnings();           // everything the names promise, but Diridea can't deliver
 ```
 

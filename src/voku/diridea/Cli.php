@@ -149,8 +149,13 @@ TXT;
     {
         $diridea = new Diridea(LocalFilesystemAdapter::class, $path);
 
+        $blockedDirectories = $diridea->blockedDirectories();
         foreach ($diridea->listDirectories() as $dirPath => $dir) {
-            $this->outDirectory($dirPath, $dir->explain());
+            $blocked = isset($blockedDirectories[$dirPath])
+                ? ['BLOCKED: not linked, move out first: ' . implode(', ', $blockedDirectories[$dirPath])]
+                : [];
+
+            $this->outDirectory($dirPath, array_merge($blocked, $dir->explain()));
         }
 
         $invalidDirectories = $diridea->invalidDirectories();
@@ -158,7 +163,7 @@ TXT;
             $this->outDirectory($dirPath, ['INVALID: ' . $reason]);
         }
 
-        return $invalidDirectories === [] ? self::EXIT_OK : self::EXIT_ERROR;
+        return $invalidDirectories === [] && $blockedDirectories === [] ? self::EXIT_OK : self::EXIT_ERROR;
     }
 
     private function apply(string $path, string $webPath, bool $dryRun): int
@@ -186,7 +191,9 @@ TXT;
             . ($dryRun ? ' planned, nothing was changed' : ' done') . "\n"
         );
 
-        return $diridea->invalidDirectories() === [] ? self::EXIT_OK : self::EXIT_ERROR;
+        return $diridea->invalidDirectories() === [] && $diridea->blockedDirectories() === []
+            ? self::EXIT_OK
+            : self::EXIT_ERROR;
     }
 
     /**

@@ -284,6 +284,29 @@ final class Diridea
     }
 
     /**
+     * All "web" directories which are not linked, because the "backend" directories in them would be reachable.
+     *
+     * @return array<string, array<int, string>> <p>The key is the path, the value are the paths of the "backend" directories.</p>
+     */
+    public function blockedDirectories(): array
+    {
+        $this->scanOnce();
+
+        $blocked = [];
+        foreach (array_keys($this->backendDirectories()) as $backendPath) {
+            foreach ($this->parentsInTheWeb($backendPath) as $parent) {
+                if (isset($this->dirideaDirectories[$parent])) {
+                    $blocked[$parent][] = $backendPath;
+                }
+            }
+        }
+
+        ksort($blocked, SORT_STRING);
+
+        return $blocked;
+    }
+
+    /**
      * Everything the directory names promise, but Diridea can't deliver.
      *
      * @return array<int, string>
@@ -299,6 +322,7 @@ final class Diridea
         }
 
         $linkCollisions = $this->linkCollisions();
+        $blockedDirectories = $this->blockedDirectories();
         foreach ($this->dirideaDirectories as $path => $dir) {
             if ($dir->isEncryptDir() && ($this->encryptProcesses ?? []) === []) {
                 $warnings[] = $path . ': files are NOT encrypted, there is no encrypt process';
@@ -316,9 +340,9 @@ final class Diridea
                 $warnings[] = $path . ': can\'t be linked into the web root, "' . $linkCollisions[$path] . '" has the same name';
             }
 
-            $webParent = $dir->location() === DirValueObject::LOCATION_BACKEND ? $this->webParent($path) : null;
-            if ($webParent !== null) {
-                $warnings[] = $path . ': is reachable from the web root, because it is inside of "' . $webParent . '"';
+            if (isset($blockedDirectories[$path])) {
+                $warnings[] = $path . ': NOT linked into the web root, because of "backend" directories in it, move them out first: '
+                              . implode(', ', $blockedDirectories[$path]);
             }
         }
 
@@ -352,21 +376,76 @@ final class Diridea
     }
 
     /**
-     * The link of a "web" directory makes everything in it reachable.
+     * A link makes everything below of it reachable, so there must be no link to a directory above a "backend"
+     * directory. Older versions also linked the sub-directories of a rule, and names which are invalid now.
+     *
+     * @return array<string, DirValueObject> <p>path of the possible link => the "backend" directory in it</p>
      */
-    private function webParent(string $path): ?string
+    private function exposingDirectories(): array
     {
-        while (($path = dirname($path)) !== '.') {
-            if (
-                isset($this->dirideaDirectories[$path])
-                &&
-                $this->dirideaDirectories[$path]->location() === DirValueObject::LOCATION_WEB
-            ) {
-                return $path;
+        $exposing = [];
+
+        foreach ($this->backendDirectories() as $backendPath => $backendDir) {
+            foreach ($this->parentsInTheWeb($backendPath) as $parent) {
+                $exposing[$parent] = $exposing[$parent] ?? $backendDir;
             }
         }
 
+        return $exposing;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function parentsInTheWeb(string $backendPath): array
+    {
+        $parents = [];
+
+        $path = $backendPath;
+        while (($path = dirname($path)) !== '.') {
+            $rule = $this->nearestRule($path);
+
+            // The links of everything that belongs to a "backend" directory are removed anyway.
+            if ($rule !== null && $rule->location() === DirValueObject::LOCATION_BACKEND) {
+                if ($rule->path() === $path) {
+                    break;
+                }
+
+                continue;
+            }
+
+            // Without a rule in the path, it is not a link from Diridea.
+            if (preg_match('/--(?:web|backend)_(?:public|private)/', $path) === 1) {
+                $parents[] = $path;
+            }
+        }
+
+        return $parents;
+    }
+
+    private function nearestRule(string $path): ?DirValueObject
+    {
+        do {
+            $dir = $this->dirideaDirectories[$path] ?? $this->invalidBackendDirectories[$path] ?? null;
+            if ($dir !== null) {
+                return $dir;
+            }
+        } while (($path = dirname($path)) !== '.');
+
         return null;
+    }
+
+    /**
+     * @return array<string, DirValueObject>
+     */
+    private function backendDirectories(): array
+    {
+        return $this->invalidBackendDirectories + array_filter(
+            $this->dirideaDirectories,
+            static function (DirValueObject $dir): bool {
+                return $dir->location() === DirValueObject::LOCATION_BACKEND;
+            }
+        );
     }
 
     /**
@@ -379,23 +458,26 @@ final class Diridea
      */
     private function steps(): \Generator
     {
-        foreach ($this->invalidBackendDirectories as $path => $dir) {
+        foreach ($this->backendDirectories() as $path => $dir) {
             yield from $this->stepsForLocation($dir, new DirectoryAttributes($path));
         }
 
-        foreach ($this->dirideaDirectories as $path => $dir) {
-            if ($dir->location() === DirValueObject::LOCATION_BACKEND) {
-                yield from $this->stepsForLocation($dir, new DirectoryAttributes($path));
-            }
+        foreach ($this->exposingDirectories() as $path => $backendDir) {
+            yield from $this->stepsForProcesses(
+                Action::TYPE_LOCATION,
+                $this->locationProcesses,
+                $backendDir,
+                new DirectoryAttributes($path)
+            );
         }
 
         foreach ($this->dirideaDirectories as $path => $dir) {
             yield from $this->stepsForContent($dir, $path);
         }
 
-        $linkCollisions = $this->linkCollisions();
+        $notLinked = $this->linkCollisions() + $this->blockedDirectories();
         foreach ($this->dirideaDirectories as $path => $dir) {
-            if ($dir->location() === DirValueObject::LOCATION_WEB && !isset($linkCollisions[$path])) {
+            if ($dir->location() === DirValueObject::LOCATION_WEB && !isset($notLinked[$path])) {
                 yield from $this->stepsForLocation($dir, new DirectoryAttributes($path));
             }
         }

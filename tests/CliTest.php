@@ -74,6 +74,26 @@ final class CliTest extends TempDirTestCase
         $this->assertFileDoesNotExist($this->storage . '/ok--backend_private_expire1d/old.txt', 'the valid rules are applied');
     }
 
+    public function testBlockedDirectoriesAreReported(): void
+    {
+        $this->file('up--web_public/secret--backend_private/password.txt');
+        $this->file('ok--web_public/a.txt');
+
+        [$exitCode, $stdout] = $this->cli('list', '--path=' . $this->storage);
+        $this->assertSame(Cli::EXIT_ERROR, $exitCode);
+        $this->assertStringContainsString("up--web_public\n  - BLOCKED: not linked, move out first: up--web_public/secret--backend_private\n", $stdout);
+
+        foreach ([['--dry-run'], []] as $options) {
+            [$exitCode, $stdout, $stderr] = $this->cli('run', '--path=' . $this->storage, '--web-path=' . $this->web, ...$options);
+            $this->assertSame(Cli::EXIT_ERROR, $exitCode);
+            $this->assertStringContainsString('Warning: up--web_public: NOT linked into the web root', $stderr);
+            $this->assertStringContainsString('up--web_public/secret--backend_private', $stderr);
+            $this->assertStringContainsString('/ok--web_public', $stdout);
+        }
+
+        $this->assertSame(['ok--web_public'], $this->webLinks());
+    }
+
     public function testHelp(): void
     {
         foreach ([['help'], ['-h'], ['--help'], ['list', '--help'], ['run', '--path=x', '-h'], ['explain', '--help']] as $arguments) {

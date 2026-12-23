@@ -12,6 +12,10 @@ because rules which were silently ignored before are now applied.
   valid anymore (`secrets--backend_private_v2`). If a link can't be removed, the other ones are still removed, and the
   run stops with an error. Only links with the name of the directory which lead to exactly this directory are removed,
   so please check your web root yourself for links with other names or into a copy of the root directory.
+- **Security, behavior change:** a `web` directory with a `backend` directory in it is not linked into the public web path
+  anymore, and an existing link to it is removed, because everything in it was reachable. **Such a directory goes offline
+  with the update**, until you move the `backend` directory out of it. `diridea list --path=...` shows the affected
+  directories (`BLOCKED`) without changing anything, see also `Diridea->blockedDirectories()`.
 - `web` directories are linked last, when the permissions of the files are already set.
 - `_encrypt` was never detected, and neither was a `_backup` / `_cache` after it. If you already have a custom encrypt
   process: it will now be called, so make sure that it does not encrypt files twice (see the example in the README).
@@ -38,6 +42,6 @@ because rules which were silently ignored before are now applied.
 #### Added
 
 - Command line tool `vendor/bin/diridea` with `explain`, `list` and `run [--dry-run]`.
-- `Diridea->plan()`, `->listDirectories()`, `->invalidDirectories()`, `->warnings()` and a callback for `->run()`.
+- `Diridea->plan()`, `->listDirectories()`, `->invalidDirectories()`, `->blockedDirectories()`, `->warnings()` and a callback for `->run()`.
 - `DirNameParser`, `DirValueObject->explain()`, `Action` and the optional `DescribableInterface` for processes.
 - Timing unit `w` (weeks).

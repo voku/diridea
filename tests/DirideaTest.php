@@ -206,6 +206,80 @@ final class DirideaTest extends TempDirTestCase
         $this->assertSame(['a--backend_private', 'b--backend_private'], $this->webLinks());
     }
 
+    public function testWebDirectoryWithABackendDirectoryIsNotLinked(): void
+    {
+        $this->file('up--web_private/sub/secret--backend_private/deep--backend_public/password.txt');
+        $this->file('up--web_private/img--web_public/cat.png');
+        $this->file('up--web_private/readme.txt');
+        $this->file('typo--web_public/secret--backend_private_v2/password.txt');
+        $this->file('ok--web_public/a.txt');
+
+        $diridea = $this->diridea();
+        $planned = $this->descriptions($diridea->plan());
+        $diridea->run();
+
+        $this->assertSame(['img--web_public', 'ok--web_public'], $this->webLinks());
+        $this->assertCount(2, preg_grep('/^symlink/', $planned) ?: []);
+        $this->assertSame('600', $this->mode('up--web_private/readme.txt'), 'the other rules are still applied');
+        $this->assertSame([], $this->descriptions($diridea->plan()));
+        $this->assertSame(
+            [
+                'typo--web_public' => ['typo--web_public/secret--backend_private_v2'],
+                'up--web_private'  => ['up--web_private/sub/secret--backend_private'],
+            ],
+            $diridea->blockedDirectories()
+        );
+    }
+
+    public function testWebDirectoryIsLinkedAfterTheBackendDirectoryWasMoved(): void
+    {
+        $this->file('up--web_public/secret--backend_private/password.txt');
+        $this->diridea()->run();
+        $this->assertSame([], $this->webLinks());
+
+        rename($this->storage . '/up--web_public/secret--backend_private', $this->storage . '/secret--backend_private');
+        $this->diridea()->run();
+
+        $this->assertSame(['up--web_public'], $this->webLinks());
+        $this->assertSame([], $this->diridea()->blockedDirectories());
+    }
+
+    /**
+     * Older versions linked every sub-directory of a rule, and names which are invalid now.
+     */
+    public function testExistingLinksToParentsOfABackendDirectoryAreRemoved(): void
+    {
+        $this->file('up--web_public/sub/x--backend_private/password.txt');
+        $this->file('up--web_public/pics/cat.png');
+        $this->file('old--web_public_v2/deep/y--backend_private/password.txt');
+        $this->file('z--backend_private/inner/img--web_public/w--backend_private/password.txt');
+        $this->file('other/v--backend_private/password.txt');
+        $paths = [
+            'up--web_public',
+            'up--web_public/sub',
+            'up--web_public/pics',
+            'old--web_public_v2',
+            'old--web_public_v2/deep',
+            'z--backend_private/inner',
+            'z--backend_private/inner/img--web_public',
+            'other',
+        ];
+        foreach ($paths as $path) {
+            symlink($this->storage . '/' . $path, $this->web . '/' . basename($path));
+        }
+
+        $planned = $this->descriptions($this->diridea()->plan());
+        $done = [];
+        $this->diridea()->run(static function (Action $action) use (&$done): void {
+            $done[] = $action->description();
+        });
+
+        $this->assertSame($planned, $done);
+        $this->assertCount(6, preg_grep('/^remove symlink/', $done) ?: []);
+        $this->assertSame(['other', 'pics'], $this->webLinks(), 'a link to a directory without a rule is not from Diridea');
+        $this->assertSame([], $this->descriptions($this->diridea()->plan()));
+    }
+
     public function testForeignLinkWithTheNameOfABackendDirectoryIsKept(): void
     {
         $this->file('secrets--backend_private/sub/password.txt');
@@ -408,7 +482,7 @@ final class DirideaTest extends TempDirTestCase
 
         $logger = $this->logger();
         $diridea = DirideaFactory::create($this->storage, $this->web, null, $logger);
-        $this->assertCount(2, $diridea->plan(), 'only one link per name');
+        $this->assertCount(1, $diridea->plan(), 'only one link per name, and none for "e--web_public"');
         $diridea->run();
         $this->assertSame([], $diridea->plan());
 
@@ -418,7 +492,7 @@ final class DirideaTest extends TempDirTestCase
             'b--backend_private_encrypt_backup_cache: files are NOT backed up, there is no backup process',
             'b--backend_private_encrypt_backup_cache: files are NOT cached, there is no cache process',
             'd--backend_private/img--web_public: can\'t be linked into the web root, "c--backend_private/img--web_public" has the same name',
-            'e--web_public/sub/secret--backend_private: is reachable from the web root, because it is inside of "e--web_public"',
+            'e--web_public: NOT linked into the web root, because of "backend" directories in it, move them out first: e--web_public/sub/secret--backend_private',
         ];
         $this->assertSame($expected, $diridea->warnings());
         foreach ($expected as $message) {
